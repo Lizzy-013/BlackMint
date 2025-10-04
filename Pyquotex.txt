@@ -1,0 +1,1928 @@
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Instalación y Configuración de PyQuotex
+Tabla de Contenidos
+
+    Requisitos del Sistema
+    Instalación
+        Desde pip
+        Desde GitHub
+    Configuración Inicial
+    Manejo de Credenciales
+    Configuración de SSL/TLS
+
+Requisitos del Sistema
+
+Para utilizar PyQuotex, necesitarás:
+
+    Python 3.8 o superior
+    OpenSSL en su versión más reciente
+    Sistema operativo compatible:
+        Linux
+        Windows
+        macOS
+
+Dependencias Principales
+
+websocket-client>=1.8.0
+requests>=2.31.0
+beautifulsoup4>=4.12.2
+
+Dependencias Opcionales
+
+playwright>=1.44.0
+numpy>=2.2.3,<3.0.0
+playwright-stealth>=1.0.6,<2.0.0
+
+Instalación y Poetry
+Desde pip
+
+Puedes instalar PyQuotex directamente desde GitHub usando pip:
+
+pip install git+https://github.com/cleitonleonel/pyquotex.git
+
+Desde GitHub
+
+También puedes clonar el repositorio y realizar una instalación local:
+
+    Primero Instalar Poetry
+
+git clone https://github.com/cleitonleonel/pyquotex.git
+cd pyquotex
+poetry install
+
+Instalación de Navegadores para Playwright
+
+Después de instalar PyQuotex, necesitas instalar los navegadores necesarios para Playwright:
+
+playwright install
+
+Configuración Inicial
+
+Para comenzar a usar PyQuotex, primero debes importar y configurar el cliente:
+
+from quotexapi.stable_api import Quotex
+
+client = Quotex(
+    email="tu_email@gmail.com",
+    password="tu_contraseña",
+    lang="es"  # Idioma por defecto: "pt" (portugués)
+)
+
+# Habilitar modo debug (opcional)
+client.debug_ws_enable = True
+
+Manejo de Credenciales
+
+Hay dos formas principales de manejar las credenciales:
+1. Archivo de Configuración
+
+PyQuotex buscará automáticamente un archivo config.ini en la carpeta settings. Si no existe, lo creará solicitando las credenciales:
+
+[settings]
+email=tu_email@gmail.com
+password=tu_contraseña
+
+2. Configuración Directa
+
+Puedes proporcionar las credenciales directamente al crear la instancia del cliente:
+
+cliente = Quotex(
+    email="tu_email@gmail.com",
+    password="tu_contraseña"
+)
+
+Configuración de SSL/TLS
+Windows
+
+Para Windows, es necesario instalar la última versión de OpenSSL:
+
+    Descarga el instalador desde Openssl-Windows
+    Instala siguiendo las instrucciones del instalador
+
+Linux
+
+En sistemas Linux, actualiza OpenSSL usando el gestor de paquetes:
+
+sudo apt update
+sudo apt install openssl
+
+Configuración SSL en el Código
+
+PyQuotex maneja automáticamente la configuración SSL, pero puedes personalizarla:
+
+import ssl
+import certifi
+
+# Configuración del contexto SSL para usar TLS 1.3
+ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ssl_context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2
+ssl_context.minimum_version = ssl.TLSVersion.TLSv1_3
+ssl_context.load_verify_locations(certifi.where())
+
+Manejo de Certificados
+
+PyQuotex utiliza certificados SSL para conexiones seguras:
+
+import os
+import certifi
+
+# Configurar la ruta del certificado
+cert_path = os.path.join("../", "quotex.pem")
+os.environ['SSL_CERT_FILE'] = cert_path
+os.environ['WEBSOCKET_CLIENT_CA_BUNDLE'] = cert_path
+
+Para más información y soporte, puedes unirte al grupo de Telegram de la comunidad.
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación de Conexión y Autenticación - PyQuotex
+Inicialización del Cliente
+
+Para comenzar a utilizar PyQuotex, primero necesitas inicializar el cliente con tus credenciales:
+
+from quotexapi.stable_api import Quotex
+
+cliente = Quotex(
+    email="tu_correo@gmail.com",
+    password="tu_contraseña",
+    lang="es",  # Idioma por defecto (es=Español, en=Inglés, pt=Portugués)
+)
+
+# Opcional: Habilitar logs de debugging
+cliente.debug_ws_enable = True
+
+Parámetros de Inicialización Opcionales
+
+    user_agent: Personalizar el User-Agent (por defecto usa uno predefinido)
+    root_path: Directorio raíz para almacenar archivos
+    user_data_dir: Directorio para datos del usuario
+    asset_default: Par de divisas por defecto (ej: “EURUSD”)
+    period_default: Periodo por defecto en segundos (ej: 60)
+
+Proceso de Conexión
+
+La conexión se realiza de forma asíncrona. Aquí hay dos formas de establecer la conexión:
+1. Conexión Simple
+
+import asyncio
+
+async def conectar():
+    check_connect, mensaje = await cliente.connect()
+    if check_connect:
+        print("¡Conexión exitosa!")
+        # Tu código aquí
+    else:
+        print(f"Error de conexión: {mensaje}")
+
+# Ejecutar
+asyncio.run(conectar())
+
+2. Conexión con Reintentos
+
+async def conectar_con_reintentos(intentos=5):
+    check_connect, mensaje = await cliente.connect()
+    
+    if not check_connect:
+        intento = 0
+        while intento <= intentos:
+            if not await cliente.check_connect():
+                check_connect, mensaje = await cliente.connect()
+                if check_connect:
+                    print("¡Reconexión exitosa!")
+                    break
+                else:
+                    intento += 1
+                    print(f"Reintentando conexión {intento} de {intentos}")
+            await asyncio.sleep(5)
+    
+    return check_connect, mensaje
+
+Manejo de Sesiones
+
+PyQuotex maneja automáticamente las sesiones y guarda los datos en un archivo session.json. Puedes configurar manualmente los datos de sesión:
+
+cliente.set_session(
+    user_agent="Mozilla/5.0...", 
+    cookies="tus_cookies",  # Opcional
+    ssid="tu_ssid"         # Opcional
+)
+
+Estabelecer el tipo de cuenta al inicio
+
+# Estabelecer a cuenta de práctica
+cliente.set_account_mode("PRACTICE")
+
+# Estabelecer a cuenta real
+cliente.set_account_mode("REAL")
+
+Cambio de Modo de Cuenta
+
+# Cambiar a cuenta de práctica
+cliente.change_account("PRACTICE")
+
+# Cambiar a cuenta real
+cliente.change_account("REAL")
+
+Reconexión Automática
+
+El sistema implementa una reconexión automática cuando detecta desconexiones. Sin embargo, también puedes manejarla manualmente:
+
+async def mantener_conexion():
+    while True:
+        try:
+            if not await cliente.check_connect():
+                print("Detectada desconexión, intentando reconectar...")
+                check_connect, mensaje = await cliente.connect()
+                if check_connect:
+                    print("Reconexión exitosa")
+                else:
+                    print(f"Error en reconexión: {mensaje}")
+                    await asyncio.sleep(5)
+            await asyncio.sleep(1)
+        except Exception as e:
+            print(f"Error: {e}")
+            await asyncio.sleep(5)
+
+Cierre de Conexión
+
+Es importante cerrar la conexión cuando termines:
+
+cliente.close()
+
+Ejemplo Completo
+
+import asyncio
+from quotexapi.stable_api import Quotex
+
+async def ejemplo_completo():
+    # Inicialización
+    cliente = Quotex(
+        email="tu_correo@gmail.com",
+        password="tu_contraseña",
+        lang="es"
+    )
+    
+    try:
+        # Conexión con reintentos
+        check_connect, mensaje = await conectar_con_reintentos()
+        
+        if check_connect:
+            # Verificar balance
+            balance = await cliente.get_balance()
+            print(f"Balance actual: {balance}")
+            
+            # Realizar operaciones...
+            
+    except Exception as e:
+        print(f"Error: {e}")
+    finally:
+        cliente.close()
+
+# Ejecutar
+asyncio.run(ejemplo_completo())
+
+Notas Importantes
+
+    La biblioteca utiliza WebSocket para mantener una conexión en tiempo real.
+    Las sesiones se almacenan localmente para evitar inicios de sesión innecesarios.
+    Todos los métodos que interactúan con la API son asíncronos y deben ser manejados con async/await.
+    Es recomendable implementar manejo de errores adecuado para las reconexiones.
+    La autenticación de dos factores (2FA) se maneja automáticamente si está configurada en la cuenta.
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación de Operaciones de Trading PyQuotex
+
+Esta documentación cubre las principales operaciones de trading disponibles en la API de PyQuotex.
+1. Compra Simple (Buy)
+
+La operación de compra simple permite realizar una transacción básica especificando el monto, activo, dirección y duración.
+
+async def buy_simple():
+    amount = 50  # Monto en la moneda de la cuenta
+    asset = "AUDCAD"  # Código del activo
+    direction = "call"  # Dirección: "call" (arriba) o "put" (abajo)
+    duration = 60  # Duración en segundos
+    
+    status, buy_info = await client.buy(amount, asset_name, direction, duration)
+    # status: True/False indicando si la operación fue exitosa
+    # buy_info: Información detallada de la orden
+
+2. Compra con Verificación de Resultado
+
+Esta operación permite realizar una compra y esperar automáticamente el resultado:
+
+async def buy_and_check_win():
+    amount = 50
+    asset = "EURUSD_otc"
+    direction = "call"
+    duration = 60
+    
+    status, buy_info = await client.buy(amount, asset_name, direction, duration)
+    if status:
+        # Esperar el resultado
+        if await client.check_win(buy_info["id"]):
+            profit = client.get_profit()
+            print(f"Win! Profit: {profit}")
+        else:
+            loss = client.get_profit()
+            print(f"Loss: {loss}")
+
+3. Compras Múltiples
+
+Permite realizar múltiples operaciones secuenciales:
+
+order_list = [
+    {"amount": 5, "asset": "EURUSD", "direction": "call", "duration": 60},
+    {"amount": 10, "asset": "AUDCAD_otc", "direction": "put", "duration": 60},
+    # ... más órdenes
+]
+
+async def buy_multiple(orders=10):
+    for i in range(orders):
+        order = random.choice(order_list)
+        status, buy_info = await client.buy(**order)
+
+4. Órdenes Pendientes
+
+Las órdenes pendientes permiten programar operaciones para ejecutarse en un momento específico:
+
+async def buy_pending():
+    amount = 50
+    asset = "AUDCAD"
+    direction = "call"
+    duration = 60
+    open_time = "16/12 15:51"  # Formato: "dd/mm HH:MM"
+    
+    status, buy_info = await client.open_pending(
+        amount, 
+        asset_name, 
+        direction, 
+        duration, 
+        open_time
+    )
+
+5. Venta de Opciones
+
+Permite cerrar una posición antes de su vencimiento:
+
+async def sell_option():
+    # Primero abrir una posición
+    status, buy_info = await client.buy(amount, asset_name, direction, duration)
+    
+    # Luego vender la opción usando su ID
+    result = await client.sell_option(buy_info["id"])
+
+6. Verificación de Resultados
+
+Hay dos formas de verificar resultados:
+6.1 Verificación directa
+
+async def check_result(operation_id):
+    status, operation_info = await client.get_result(operation_id)
+    # status: "win" o "loss"
+    # operation_info: detalles completos de la operación
+
+6.2 Verificación en tiempo real
+
+async def check_win(id_number):
+    result = await client.check_win(id_number)
+    # result: True para ganancia, False para pérdida
+
+7. Gestión de Balance
+7.1 Obtener Balance
+
+async def get_balance():
+    balance = await client.get_balance()
+    print(f"Balance actual: {balance}")
+
+7.2 Recarga de Balance Demo
+
+async def balance_refill():
+    result = await client.edit_practice_balance(5000)
+    # Recarga la cuenta demo con 5000
+
+7.3 Cambio entre Cuenta Demo y Real
+
+# Cambiar a cuenta real
+client.set_account_mode("REAL")
+
+# Cambiar a cuenta demo
+client.set_account_mode("PRACTICE")
+
+Consideraciones Importantes
+
+    Todas las operaciones son asíncronas y requieren el uso de await
+    Es recomendable verificar que el activo esté disponible antes de operar
+    Los tiempos de expiración son en segundos
+    Las direcciones válidas son “call” (arriba) y “put” (abajo)
+    Siempre verifica el estado de conexión antes de operar
+    Es importante manejar adecuadamente los errores en producción
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación de PyQuotex: Obtención de Datos del Mercado
+Índice
+
+    Obtención de Velas (Candles)
+    Datos en Tiempo Real
+    Sentimiento del Mercado
+    Precios en Tiempo Real
+    Señales de Trading
+    Lista de Activos
+    Verificación de Activos
+
+Obtención de Velas (Candles)
+Obtener Velas Históricas
+
+async def get_candles(asset, end_from_time, offset, period):
+    """
+    Obtiene velas históricas para un activo específico.
+    
+    Parámetros:
+    - asset: str - Nombre del activo (ej. "EURUSD_otc")
+    - end_from_time: int - Timestamp de fin
+    - offset: int - Desplazamiento en segundos (ej. 3600)
+    - period: int - Período en segundos (ej. 60)
+    """
+    candles = await client.get_candles(asset, end_from_time, offset, period)
+
+Obtener Velas en Tiempo Real
+
+async def get_realtime_candle():
+    asset = "EURUSD_otc"
+    period = 5  # segundos [60, 120, 180, 240, 300, 600, 900, 1800, 3600, 14400, 86400]
+    candles = await client.get_realtime_candles(asset_name, period)
+
+Datos en Tiempo Real
+Iniciar Stream de Datos
+
+def start_candles_stream(asset, period=0):
+    client.start_candles_stream(asset, period)
+    client.follow_candle(asset)
+
+Detener Stream de Datos
+
+def stop_candles_stream(asset):
+    client.unsubscribe_realtime_candle(asset)
+    client.unfollow_candle(asset)
+
+Sentimiento del Mercado
+Obtener Sentimiento en Tiempo Real
+
+async def get_realtime_sentiment(asset):
+    """
+    Obtiene el sentimiento del mercado para un activo.
+    Retorna un diccionario con porcentajes de compra/venta.
+    """
+    sentiment = await client.get_realtime_sentiment(asset_name)
+    # Ejemplo de respuesta: {"sentiment": {"sell": 40, "buy": 60}}
+
+Precios en Tiempo Real
+Obtener Precios en Tiempo Real
+
+async def get_realtime_price():
+    asset = "EURJPY_otc"
+    await client.start_realtime_price(asset, 60)
+    candle_price = await client.get_realtime_price(asset_name)
+    # Retorna último precio y timestamp
+
+Señales de Trading
+Obtener Señales de Trading
+
+async def get_signal_data():
+    client.start_signals_data()
+    signals = client.get_signal_data()
+    # Retorna señales disponibles del mercado
+
+Lista de Activos
+Obtener Todos los Activos
+
+def get_all_asset_name():
+    assets = client.get_all_asset_name()
+    # Retorna lista de todos los activos disponibles
+
+Obtener Pagos (Payouts) por Activo
+
+def get_payment():
+    all_data = client.get_payment()
+    # Retorna información de payouts y estado de cada activo
+
+Verificación de Activos
+Verificar Disponibilidad de Activo
+
+async def check_asset_open(asset_name):
+    """
+    Verifica si un activo está disponible para operar.
+    
+    Retorna:
+    - Tupla con (ID, nombre, estado_apertura)
+    - estado_apertura es booleano (True si está abierto)
+    """
+    asset_status = await client.check_asset_open(asset_name)
+
+Obtener Activo con Fallback OTC
+
+async def get_available_asset(asset_name, force_open=True):
+    """
+    Obtiene un activo y verifica su disponibilidad.
+    Si force_open es True y el activo está cerrado, intenta con versión OTC.
+    """
+    asset_name, asset_data = await client.get_available_asset(asset_name, force_open=True)
+
+Notas de Uso
+
+    Los períodos disponibles para velas son: 5, 10, 15, 30, 60, 120, 180, 240, 300, 600, 900, 1800, 3600, 14400, 86400 segundos
+    Para activos OTC, añadir sufijo “_otc” al nombre del activo
+    Es recomendable verificar siempre el estado del activo antes de operar
+    Los streams de datos deben ser detenidos cuando no se necesiten para optimizar recursos
+
+Ejemplo de Flujo Básico
+
+async def basic_market_data_flow():
+    # Conectar
+    check_connect, message = await client.connect()
+    if check_connect:
+        # Verificar activo
+        asset = "EURUSD_otc"
+        asset_name, asset_data = await client.get_available_asset(asset, force_open=True)
+        
+        if asset_data[2]:  # Si está abierto
+            # Iniciar stream
+            client.start_candles_stream(asset_name, 60)
+            
+            # Obtener datos
+            candles = await client.get_realtime_candles(asset_name, 60)
+            sentiment = await client.get_realtime_sentiment(asset_name)
+            price = await client.get_realtime_price(asset_name)
+            
+            # Procesar datos...
+            
+            # Detener stream
+            client.stop_candles_stream(asset_name)
+    
+    await cliente.close()
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Gestión de Cuenta en PyQuotex
+
+Esta documentación detalla las funcionalidades relacionadas con la gestión de cuenta en la API de PyQuotex.
+Configuración Inicial
+
+from quotexapi.stable_api import Quotex
+
+# Inicializar el cliente
+client = Quotex(
+    email="tucorreo@gmail.com",
+    password="tucontraseña",
+    lang="es"  # Idioma por defecto: portugués (pt)
+)
+
+# Conectar con la API
+await client.connect()
+
+Obtención del Perfil
+
+Para obtener la información del perfil del usuario:
+
+async def obtener_perfil():
+    profile = await client.get_profile()
+    
+    # Información disponible
+    print(f"Usuario: {profile.nick_name}")
+    print(f"Balance Demo: {profile.demo_balance}")
+    print(f"Balance Real: {profile.live_balance}")
+    print(f"ID: {profile.profile_id}")
+    print(f"Avatar: {profile.avatar}")
+    print(f"País: {profile.country_name}")
+    print(f"Zona Horaria: {profile.offset}")
+
+Consulta de Balance
+
+Para consultar el balance actual de la cuenta:
+
+async def consultar_balance():
+    balance = await client.get_balance()
+    print(f"Balance Actual: {balance}")
+
+El balance mostrado corresponderá a la cuenta activa (demo o real).
+Recarga de Balance Demo
+
+Para recargar el balance en la cuenta demo:
+
+async def recargar_balance_demo():
+    # Recargar 5000 en la cuenta demo
+    resultado = await client.edit_practice_balance(5000)
+    print(resultado)
+
+Historial de Operaciones
+
+Para obtener el historial de operaciones:
+
+async def obtener_historial():
+    # Obtiene el historial de la cuenta activa
+    historial = await client.get_history()
+    
+    for operacion in historial:
+        print(f"ID: {operacion.get('ticket')}")
+        print(f"Ganancia: {operacion.get('profitAmount')}")
+        # Otros datos disponibles en el historial
+
+También puedes consultar el resultado de una operación específica:
+
+async def consultar_operacion(operation_id):
+    status, detalles = await client.get_result(operation_id)
+    # status puede ser "win" o "loss"
+    print(f"Resultado: {status}")
+    print(f"Detalles: {detalles}")
+
+Cambio entre Cuentas Demo/Real
+
+Para cambiar entre cuenta demo y real:
+
+# Cambiar a cuenta real
+client.set_account_mode("REAL")
+
+# Cambiar a cuenta demo
+client.set_account_mode("PRACTICE")
+
+# También puedes usar el método alternativo
+client.change_account("REAL")  # o "PRACTICE"
+
+Notas Importantes:
+
+    La cuenta demo es el modo por defecto al inicializar el cliente.
+    Asegúrate de tener una conexión establecida antes de realizar operaciones.
+    El balance demo se puede recargar, pero el balance real no.
+    Las operaciones de cuenta real involucran dinero real, úsalas con precaución.
+    Siempre verifica el modo de cuenta activo antes de realizar operaciones.
+
+Manejo de Errores
+
+Es recomendable implementar manejo de errores en las operaciones:
+
+async def operacion_segura():
+    try:
+        check_connect, message = await client.connect()
+        if check_connect:
+            # Realizar operaciones
+            pass
+        else:
+            print(f"Error de conexión: {message}")
+    except Exception as e:
+        print(f"Error: {str(e)}")
+    finally:
+        await cliente.close()
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación de Indicadores Técnicos en PyQuotex
+Índice
+
+    Introducción
+    Timeframes Disponibles
+    Estructura General de Respuesta
+    Indicadores Disponibles
+        RSI (Relative Strength Index)
+        MACD (Moving Average Convergence Divergence)
+        Bandas de Bollinger
+        Estocástico
+        ADX (Average Directional Index)
+        ATR (Average True Range)
+        Medias Móviles (SMA y EMA)
+        Ichimoku Cloud
+    Uso en Tiempo Real
+    Ejemplos Completos
+
+Introducción
+
+La biblioteca PyQuotex proporciona una implementación completa de los indicadores técnicos más utilizados en el trading. Cada indicador puede ser calculado en diferentes timeframes y puede ser monitoreado en tiempo real.
+Timeframes Disponibles
+
+Los siguientes timeframes están disponibles para todos los indicadores:
+
+valid_timeframes = {
+    60: "1 minuto",
+    300: "5 minutos",
+    900: "15 minutos",
+    1800: "30 minutos",
+    3600: "1 hora",
+    7200: "2 horas",
+    14400: "4 horas",
+    86400: "1 día"
+}
+
+Estructura General de Respuesta
+
+Todos los indicadores devuelven una estructura similar que incluye:
+
+{
+    "indicator_values": [...],     # Lista de valores históricos
+    "current": value,             # Valor actual del indicador
+    "timeframe": timeframe,       # Timeframe utilizado
+    "timestamps": [...],          # Lista de timestamps correspondientes
+    "history_size": size         # Cantidad de valores históricos
+}
+
+Indicadores Disponibles
+RSI
+
+El Índice de Fuerza Relativa mide la velocidad y magnitud de los movimientos direccionales de los precios.
+
+# Cálculo básico
+rsi = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="RSI",
+    params={"period": 14},
+    timeframe=300  # 5 minutos
+)
+
+# Estructura de respuesta
+{
+    "rsi": [valores...],
+    "current": 65.45,
+    "history_size": 100,
+    "timeframe": 300,
+    "timestamps": [timestamps...]
+}
+
+MACD
+
+El MACD es un indicador de seguimiento de tendencia que muestra la relación entre dos medias móviles.
+
+# Cálculo básico
+macd = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="MACD",
+    params={
+        "fast_period": 12,
+        "slow_period": 26,
+        "signal_period": 9
+    },
+    timeframe=900  # 15 minutos
+)
+
+# Estructura de respuesta
+{
+    "macd": [valores...],
+    "signal": [valores...],
+    "histogram": [valores...],
+    "current": {
+        "macd": 0.00125,
+        "signal": 0.00100,
+        "histogram": 0.00025
+    },
+    "timeframe": 900,
+    "timestamps": [timestamps...]
+}
+
+Bandas de Bollinger
+
+Las Bandas de Bollinger son un indicador de volatilidad que crea bandas superiores e inferiores alrededor del precio.
+
+# Cálculo básico
+bollinger = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="BOLLINGER",
+    params={
+        "period": 20,
+        "std": 2
+    },
+    timeframe=1800  # 30 minutos
+)
+
+# Estructura de respuesta
+{
+    "upper": [valores...],
+    "middle": [valores...],
+    "lower": [valores...],
+    "current": {
+        "upper": 1.1050,
+        "middle": 1.1000,
+        "lower": 1.0950
+    },
+    "timeframe": 1800,
+    "timestamps": [timestamps...]
+}
+
+Estocástico
+
+El Oscilador Estocástico es un indicador de momento que compara el precio de cierre con el rango de precios durante un período.
+
+# Cálculo básico
+stochastic = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="STOCHASTIC",
+    params={
+        "k_period": 14,
+        "d_period": 3
+    },
+    timeframe=3600  # 1 hora
+)
+
+# Estructura de respuesta
+{
+    "k": [valores...],
+    "d": [valores...],
+    "current": {
+        "k": 75.5,
+        "d": 72.3
+    },
+    "timeframe": 3600,
+    "timestamps": [timestamps...]
+}
+
+ADX
+
+El Índice Direccional Medio mide la fuerza de una tendencia.
+
+# Cálculo básico
+adx = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="ADX",
+    params={"period": 14},
+    timeframe=7200  # 2 horas
+)
+
+# Estructura de respuesta
+{
+    "adx": [valores...],
+    "plus_di": [valores...],
+    "minus_di": [valores...],
+    "current": {
+        "adx": 25.5,
+        "plus_di": 30.2,
+        "minus_di": 20.1
+    },
+    "timeframe": 7200,
+    "timestamps": [timestamps...]
+}
+
+ATR
+
+El Rango Verdadero Medio mide la volatilidad del mercado.
+
+# Cálculo básico
+atr = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="ATR",
+    params={"period": 14},
+    timeframe=14400  # 4 horas
+)
+
+# Estructura de respuesta
+{
+    "atr": [valores...],
+    "current": 0.00123,
+    "history_size": 100,
+    "timeframe": 14400,
+    "timestamps": [timestamps...]
+}
+
+Medias Móviles
+
+Las medias móviles suavizan los datos de precios para formar un indicador de tendencia.
+
+# SMA (Simple Moving Average)
+sma = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="SMA",
+    params={"period": 20},
+    timeframe=86400  # 1 día
+)
+
+# EMA (Exponential Moving Average)
+ema = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="EMA",
+    params={"period": 20},
+    timeframe=86400  # 1 día
+)
+
+# Estructura de respuesta (igual para ambas)
+{
+    "sma": [valores...],  # o "ema" para EMA
+    "current": 1.1000,
+    "history_size": 100,
+    "timeframe": 86400,
+    "timestamps": [timestamps...]
+}
+
+Ichimoku Cloud
+
+El Ichimoku Cloud es un indicador que muestra múltiples niveles de soporte y resistencia.
+
+# Cálculo básico
+ichimoku = await client.calculate_indicator(
+    asset="EURUSD",
+    indicator="ICHIMOKU",
+    params={
+        "tenkan_period": 9,
+        "kijun_period": 26,
+        "senkou_b_period": 52
+    },
+    timeframe=3600  # 1 hora
+)
+
+# Estructura de respuesta
+{
+    "tenkan": [valores...],
+    "kijun": [valores...],
+    "senkou_a": [valores...],
+    "senkou_b": [valores...],
+    "chikou": [valores...],
+    "current": {
+        "tenkan": 1.1000,
+        "kijun": 1.0990,
+        "senkou_a": 1.1010,
+        "senkou_b": 1.0980,
+        "chikou": 1.0995
+    },
+    "timeframe": 3600,
+    "timestamps": [timestamps...]
+}
+
+Uso en Tiempo Real
+
+Todos los indicadores pueden ser monitoreados en tiempo real usando la función subscribe_indicator:
+
+async def on_indicator_update(data):
+    print(f"Tiempo: {data['time']}")
+    print(f"Valor actual: {data['value']}")
+    print(f"Valores históricos: {data['all_values']}")
+
+# Suscribirse a actualizaciones de RSI
+await client.subscribe_indicator(
+    asset="EURUSD",
+    indicator="RSI",
+    params={"period": 14},
+    callback=on_indicator_update,
+    timeframe=300  # 5 minutos
+)
+
+Ejemplos Completos
+Ejemplo 1: Análisis Multi-Timeframe
+
+async def analyze_multi_timeframe():
+    # Analizar RSI en múltiples timeframes
+    timeframes = [300, 900, 3600]  # 5m, 15m, 1h
+    
+    for tf in timeframes:
+        rsi = await client.calculate_indicator(
+            asset="EURUSD",
+            indicator="RSI",
+            params={"period": 14},
+            timeframe=tf
+        )
+        print(f"RSI en {tf} segundos: {rsi['current']}")
+
+### Ejemplo 2: Análisis de Tendencia Completo
+```python
+async def analyze_trend():
+    # Obtener múltiples indicadores
+    macd = await client.calculate_indicator(
+        asset="EURUSD",
+        indicator="MACD",
+        timeframe=3600
+    )
+    
+    adx = await client.calculate_indicator(
+        asset="EURUSD",
+        indicator="ADX",
+        timeframe=3600
+    )
+    
+    bb = await client.calculate_indicator(
+        asset="EURUSD",
+        indicator="BOLLINGER",
+        timeframe=3600
+    )
+    
+    # Analizar tendencia
+    trend = {
+        "macd_trend": "ALCISTA" if macd["current"]["histogram"] > 0 else "BAJISTA",
+        "adx_strength": "FUERTE" if adx["current"]["adx"] > 25 else "DÉBIL",
+        "volatility": bb["current"]["upper"] - bb["current"]["lower"]
+    }
+    
+    print("Análisis de tendencia:", trend)
+
+Ejemplo 3: Monitoreo en Tiempo Real de Múltiples Indicadores
+
+async def monitor_multiple_indicators():
+    async def on_update(data):
+        print(f"Indicador: {data['indicator']}")
+        print(f"Valor actual: {data['value']}")
+        print(f"Timeframe: {data['timeframe']}")
+        print("---")
+
+    # Monitorear RSI y MACD simultáneamente
+    await asyncio.gather(
+        client.subscribe_indicator("EURUSD", "RSI", callback=on_update, timeframe=300),
+        client.subscribe_indicator("EURUSD", "MACD", callback=on_update, timeframe=300)
+    )
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación WebSocket PyQuotex
+Tabla de Contenidos
+
+    Manejo de WebSocket
+    Suscripción a Streams
+    Streams Disponibles
+    Manejo de Eventos
+    Reconexión Automática
+
+Manejo de WebSocket
+
+PyQuotex utiliza la librería websocket-client para establecer y mantener conexiones WebSocket con el servidor de Quotex. La implementación principal se encuentra en la clase WebsocketClient.
+Inicialización
+
+self.wss = websocket.WebSocketApp(
+    self.api.wss_url,
+    on_message=self.on_message,
+    on_error=self.on_error,
+    on_close=self.on_close,
+    on_open=self.on_open,
+    on_ping=self.on_ping,
+    on_pong=self.on_pong,
+    header=self.headers
+)
+
+Suscripción a Streams
+
+PyQuotex ofrece varios métodos para suscribirse a diferentes tipos de streams:
+Suscripción a Velas (Candles)
+
+def start_candles_stream(self, asset, period=0):
+    self.api.current_asset = asset
+    self.api.subscribe_realtime_candle(asset, period)
+    self.api.follow_candle(asset)
+
+Suscripción a Sentimiento del Mercado
+
+async def start_realtime_sentiment(self, asset, period=0):
+    self.start_candles_stream(asset, period)
+    while True:
+        if self.api.realtime_sentiment.get(asset):
+            return self.api.realtime_sentiment[asset]
+        await asyncio.sleep(0.2)
+
+Suscripción a Precios en Tiempo Real
+
+async def start_realtime_price(self, asset, period=0):
+    self.start_candles_stream(asset, period)
+    while True:
+        if self.api.realtime_price.get(asset):
+            return self.api.realtime_price
+        await asyncio.sleep(0.2)
+
+Streams Disponibles
+
+El sistema soporta los siguientes tipos de streams:
+
+    Candles Stream
+        Datos de velas en tiempo real
+        Histórico de velas
+        Velas en diferentes periodos de tiempo
+    Price Stream
+        Precios en tiempo real
+        Actualizaciones de precios por asset
+    Sentiment Stream
+        Sentimiento del mercado
+        Indicadores de compra/venta
+    Signals Stream
+        Señales de trading
+        Datos de indicadores
+
+Manejo de Eventos
+Eventos Principales
+
+    on_message ```python def on_message(self, wss, message): “”” Procesa los mensajes entrantes del WebSocket
+        Maneja datos de autorización
+        Procesa datos de trading
+        Actualiza balances
+        Maneja señales y sentimiento del mercado “”” ```
+    on_error ```python def on_error(self, wss, error): “”” Maneja errores en la conexión WebSocket
+        Registra errores
+        Actualiza estado de conexión “”” ```
+    on_open ```python def on_open(self, wss): “”” Inicializa la conexión WebSocket
+        Envía mensajes iniciales
+        Configura streams básicos “”” ```
+    on_close ```python def on_close(self, wss, close_status_code, close_msg): “”” Maneja el cierre de conexión
+        Actualiza estado de conexión
+        Prepara para reconexión si es necesario “”” ```
+
+Reconexión Automática
+
+PyQuotex implementa un sistema robusto de reconexión automática:
+Manejo de Reconexión
+
+async def connect(attempts=5):
+    check, reason = await client.connect()
+    if not check:
+        attempt = 0
+        while attempt <= attempts:
+            if not await client.check_connect():
+                check, reason = await client.connect()
+                if check:
+                    print("Reconectado exitosamente!")
+                    break
+                else:
+                    print("Error en la reconexión.")
+                    attempt += 1
+
+Características de Reconexión
+
+    Intentos Múltiples
+        Número configurable de intentos de reconexión
+        Espera entre intentos
+    Estado de Conexión
+        Monitoreo constante del estado
+        Variables globales para tracking
+
+        check_websocket_if_connect = None
+        check_websocket_if_error = False
+        check_rejected_connection = False
+
+    Restauración de Streams
+        Re-suscripción automática a streams activos
+        Mantenimiento del estado de la aplicación
+
+Buenas Prácticas
+
+    Manejo de Errores
+        Implementar try-catch en operaciones críticas
+        Logging de errores y eventos importantes
+    Estado de Conexión
+        Verificar estado antes de operaciones
+        Mantener tiempo de espera adecuado entre reconexiones
+    Limpieza de Recursos
+        Cerrar conexiones apropiadamente
+        Liberar recursos al finalizar
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación de Utilidades y Helpers - PyQuotex
+Índice
+
+    Procesamiento de Velas
+    Manejo de Timestamps
+    Cálculo de Expiración
+    Formateo de Datos
+    Manejo de Errores
+
+Procesamiento de Velas
+Funciones Principales
+process_candles(history, period)
+
+Procesa el historial de velas y las agrupa por período.
+
+def process_candles(history, period):
+    candles = []
+    current_candle = {
+        'open': None,
+        'high': float('-inf'),
+        'low': float('inf'),
+        'close': None,
+        'start_time': None,
+        'end_time': None,
+        'ticks': 0
+    }
+    # ... procesa y retorna las velas agrupadas
+
+get_color(candle)
+
+Determina el color de una vela basado en sus precios de apertura y cierre.
+
+def get_color(candle):
+    if candle['open'] < candle['close']:
+        return 'green'
+    elif candle['open'] > candle['close']:
+        return 'red'
+    return 'gray'
+
+process_tick(tick, candles, period=60)
+
+Procesa ticks individuales y los incorpora a las velas existentes.
+
+def process_tick(tick, candles, period=60):
+    pair, timestamp, price, direction = tick
+    # ... procesa el tick y actualiza las velas
+
+Manejo de Timestamps
+Funciones de Tiempo
+get_timestamp()
+
+Obtiene el timestamp actual en UTC.
+date_to_timestamp(dt)
+
+Convierte un objeto datetime a timestamp.
+timestamp_to_date(timestamp)
+
+Convierte un timestamp a objeto datetime.
+get_timestamp_days_ago(days)
+
+Calcula el timestamp de hace X días.
+
+def get_timestamp_days_ago(days):
+    current_time = int(time.time())
+    seconds_in_day = 86400
+    return current_time - (days * seconds_in_day)
+
+Cálculo de Expiración
+Funciones de Expiración
+get_expiration_time_quotex(timestamp, duration)
+
+Calcula el tiempo de expiración para una operación en Quotex.
+
+def get_expiration_time_quotex(timestamp, duration):
+    now_date = datetime.fromtimestamp(timestamp)
+    shift = 0
+    if now_date.second >= 30:
+        shift = 1
+    exp_date = now_date.replace(second=0, microsecond=0)
+    exp_date = exp_date + timedelta(minutes=int(duration / 60) + shift)
+    return date_to_timestamp(exp_date)
+
+get_next_timeframe(timestamp, time_zone, timeframe, open_time=None)
+
+Calcula el siguiente timeframe basado en parámetros específicos.
+
+def get_next_timeframe(timestamp, time_zone, timeframe: int, open_time: str = None) -> str:
+    # ... calcula y retorna el siguiente timeframe
+
+Formateo de Datos
+Funciones de Formateo
+truncate(f, n)
+
+Trunca un número decimal a n decimales.
+
+def truncate(f, n):
+    return math.floor(f * 10 ** n) / 10 ** n
+
+group_by_period(data, period)
+
+Agrupa datos por período específico.
+
+def group_by_period(data, period):
+    grouped = defaultdict(list)
+    for tick in data:
+        timestamp = tick[0]
+        timeframe = int(timestamp // period)
+        grouped[timeframe].append(tick)
+    return grouped
+
+Manejo de Errores
+Sistema de Logging
+
+El proyecto utiliza el módulo logging de Python para el manejo de errores y debugging.
+
+import logging
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
+
+Principales Tipos de Errores Manejados
+
+    Errores de Conexión WebSocket
+
+    def on_error(self, wss, error):
+     logger.error(error)
+     global_value.websocket_error_reason = str(error)
+     global_value.check_websocket_if_error = True
+
+    Errores de Autenticación
+
+    if "authorization/reject" in str(message):
+     logger.info("Token rechazado, realizando reconexión automática.")
+     global_value.check_rejected_connection = 1
+
+    Errores en Operaciones de Trading
+
+    if global_value.websocket_error_reason == "not_money":
+     self.api.account_balance = {"liveBalance": 0}
+
+Reconexión Automática
+
+El sistema implementa un mecanismo de reconexión automática cuando se detectan errores:
+
+async def connect(attempts=5):
+    check, reason = await client.connect()
+    if not check:
+        attempt = 0
+        while attempt <= attempts:
+            # ... lógica de reconexión
+            await asyncio.sleep(5)
+
+Mejores Prácticas
+
+    Manejo de Errores Asíncronos
+        Usar try/except en operaciones asíncronas
+        Implementar timeouts apropiados
+        Manejar errores de red específicamente
+    Logging
+        Usar diferentes niveles de logging (DEBUG, INFO, ERROR)
+        Incluir información contextual en los logs
+        Mantener un registro de errores para análisis
+    Validación de Datos
+        Verificar datos antes de procesar
+        Validar parámetros de entrada
+        Manejar casos edge específicamente
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación PyQuotex
+
+Esta documentación cubre los principales casos de uso y ejemplos de implementación de la biblioteca PyQuotex para interactuar con la plataforma Quotex.
+Ejemplos Básicos
+Inicialización y Conexión
+
+from quotexapi.stable_api import Quotex
+
+# Inicializar el cliente
+client = Quotex(
+    email="tu@email.com",
+    password="tu_password",
+    lang="es"  # Idioma por defecto
+)
+
+# Conectar al servidor
+async def conectar():
+    check_connect, message = await client.connect()
+    if check_connect:
+        print("Conectado exitosamente")
+        balance = await client.get_balance()
+        print(f"Balance actual: {balance}")
+    await cliente.close()
+
+Obtener Información del Perfil
+
+async def obtener_perfil():
+    check_connect, message = await client.connect()
+    if check_connect:
+        profile = await client.get_profile()
+        print(f"""
+        Usuario: {profile.nick_name}
+        Balance Demo: {profile.demo_balance}
+        Balance Real: {profile.live_balance}
+        País: {profile.country_name}
+        """)
+    await cliente.close()
+
+Casos de Uso Comunes
+1. Realizar una Operación Simple
+
+async def operar():
+    check_connect, message = await client.connect()
+    if check_connect:
+        # Parámetros de la operación
+        amount = 50  # Cantidad
+        asset = "EURUSD_otc"  # Par de divisas
+        direction = "call"  # call=subida, put=bajada
+        duration = 60  # Duración en segundos
+        
+        # Verificar si el activo está disponible
+        asset_name, asset_data = await client.get_available_asset(asset, force_open=True)
+        
+        if asset_data[2]:  # Verificar si el mercado está abierto
+            status, buy_info = await client.buy(amount, asset_name, direction, duration)
+            if status:
+                # Esperar resultado
+                win = await client.check_win(buy_info["id"])
+                profit = client.get_profit()
+                print(f"Resultado: {'Ganancia' if win else 'Pérdida'} de {profit}")
+    
+    await cliente.close()
+
+2. Monitoreo de Precios en Tiempo Real
+
+async def monitorear_precios():
+    check_connect, message = await client.connect()
+    if check_connect:
+        asset = "EURUSD_otc"
+        
+        # Iniciar stream de precios
+        await client.start_realtime_price(asset, 60)
+        
+        # Monitorear continuamente
+        while True:
+            precios = await client.get_realtime_price(asset)
+            if precios:
+                ultimo_precio = precios[-1]
+                print(f"Tiempo: {ultimo_precio['time']} Precio: {ultimo_precio['price']}")
+            await asyncio.sleep(1)
+
+Implementaciones Recomendadas
+1. Gestión de Errores y Reconexión
+
+async def conectar_con_reintentos(max_intentos=5):
+    intentos = 0
+    while intentos < max_intentos:
+        try:
+            check_connect, message = await client.connect()
+            if check_connect:
+                return True
+            intentos += 1
+            print(f"Reintentando conexión ({intentos}/{max_intentos})")
+            await asyncio.sleep(5)
+        except Exception as e:
+            print(f"Error de conexión: {e}")
+            intentos += 1
+    return False
+
+2. Clase Base para Trading
+
+class TradingBot:
+    def __init__(self, email, password):
+        self.client = Quotex(email=email, password=password)
+        self.connected = False
+    
+    async def iniciar(self):
+        self.connected = await self.conectar_con_reintentos()
+        if self.connected:
+            await self.configurar_cuenta()
+    
+    async def configurar_cuenta(self):
+        # Configurar modo demo por defecto
+        self.client.set_account_mode("PRACTICE")
+        
+    async def cerrar(self):
+        await self.cliente.close()
+        self.connected = False
+
+Scripts de Ejemplo
+1. Bot Básico de Trading
+
+import asyncio
+from quotexapi.stable_api import Quotex
+
+class SimpleBot:
+    def __init__(self):
+        self.client = Quotex(
+            email="tu@email.com",
+            password="tu_password"
+        )
+        self.running = False
+
+    async def iniciar(self):
+        check_connect, _ = await self.client.connect()
+        if check_connect:
+            self.running = True
+            await self.trading_loop()
+
+    async def trading_loop(self):
+        while self.running:
+            try:
+                # Obtener datos de mercado
+                sentiment = await self.client.get_realtime_sentiment("EURUSD_otc")
+                if sentiment.get("sentiment", {}).get("buy", 0) > 70:
+                    # Ejecutar operación si el sentimiento es muy alcista
+                    await self.ejecutar_operacion("EURUSD_otc", "call", 50, 60)
+                
+                await asyncio.sleep(60)  # Esperar 1 minuto
+            except Exception as e:
+                print(f"Error en el loop de trading: {e}")
+                await asyncio.sleep(5)
+
+    async def ejecutar_operacion(self, asset, direction, amount, duration):
+        status, buy_info = await self.client.buy(amount, asset, direction, duration)
+        if status:
+            resultado = await self.client.check_win(buy_info["id"])
+            print(f"Operación {'ganadora' if resultado else 'perdedora'}")
+
+    async def detener(self):
+        self.running = False
+        await cliente.close()
+
+# Uso del bot
+async def main():
+    bot = SimpleBot()
+    await bot.iniciar()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+2. Monitor de Mercado
+
+import asyncio
+import datetime
+
+async def monitor_mercado():
+    client = Quotex(
+        email="tu@email.com",
+        password="tu_password"
+    )
+    
+    check_connect, _ = await client.connect()
+    if check_connect:
+        activos = ["EURUSD", "GBPUSD", "USDJPY"]
+        
+        while True:
+            for activo in activos:
+                try:
+                    # Obtener datos del activo
+                    precio = await client.get_realtime_price(activo)
+                    sentiment = await client.get_realtime_sentiment(activo)
+                    
+                    # Guardar o mostrar información
+                    timestamp = datetime.datetime.now()
+                    print(f"""
+                    {timestamp} - {activo}:
+                    Precio: {precio[-1]['price'] if precio else 'N/A'}
+                    Sentimiento Compra: {sentiment.get('sentiment', {}).get('buy', 'N/A')}%
+                    Sentimiento Venta: {sentiment.get('sentiment', {}).get('sell', 'N/A')}%
+                    """)
+                    
+                except Exception as e:
+                    print(f"Error monitoreando {activo}: {e}")
+                
+            await asyncio.sleep(5)  # Actualizar cada 5 segundos
+
+if __name__ == "__main__":
+    asyncio.run(monitor_mercado())
+
+Consideraciones Importantes
+
+    Gestión de Riesgo: Siempre implementar controles de riesgo y límites de pérdidas.
+    Modo Demo: Probar estrategias primero en modo demo antes de usar dinero real.
+    Manejo de Errores: Implementar manejo robusto de errores y reconexiones.
+    Limitaciones de API: Considerar las limitaciones y tiempos de espera de la API.
+
+Notas de Seguridad
+
+    Nunca almacenar credenciales en el código
+    Usar variables de entorno o archivos de configuración seguros
+    Implementar timeouts y manejo de errores
+    Mantener registros de operaciones y errores
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+Documentación Técnica PyQuotex
+1. Aspectos Técnicos
+1.1 Estructura del Proyecto
+
+El proyecto sigue una estructura modular organizada de la siguiente manera:
+
+📦 pyquotex/
+ ┣ 📂 docs/                    # Documentación
+ ┣ 📂 examples/                # Ejemplos de uso
+ ┃ ┣ 📜 custom_config.py       # Configuración personalizada
+ ┃ ┣ 📜 monitoring_assets.py   # Monitoreo de activos
+ ┃ ┣ 📜 trade_bot.py          # Bot de trading
+ ┃ ┗ 📜 user_test.py          # Tests de usuario
+ ┣ 📂 quotexapi/              # Núcleo de la API
+ ┃ ┣ 📂 http/                 # Módulos HTTP
+ ┃ ┃ ┣ 📜 login.py
+ ┃ ┃ ┣ 📜 logout.py
+ ┃ ┃ ┗ 📜 settings.py
+ ┃ ┣ 📂 utils/                # Utilidades
+ ┃ ┣ 📂 ws/                   # WebSocket
+ ┃ ┃ ┣ 📂 channels/          # Canales WS
+ ┃ ┃ ┗ 📂 objects/           # Objetos WS
+ ┃ ┣ 📜 api.py               # API principal
+ ┃ ┗ 📜 stable_api.py        # API estable
+
+1.2 Arquitectura de la API
+
+La API está construida sobre una arquitectura cliente-servidor utilizando WebSocket como protocolo principal de comunicación. Los componentes principales son:
+Core Components
+
+    QuotexAPI: Clase principal que maneja la comunicación con la plataforma Quotex
+    WebsocketClient: Gestiona las conexiones WebSocket
+    HTTP Client: Maneja las peticiones HTTP para autenticación y datos estáticos
+
+Canales de WebSocket
+
+La API implementa varios canales WebSocket para diferentes funcionalidades:
+
+    Buy/Sell Operations
+    Candles Data
+    Asset Information
+    Real-time Price Updates
+    Market Sentiment
+
+Procesamiento de Datos
+
+    Procesamiento de velas (candles) en tiempo real
+    Cálculo de indicadores técnicos
+    Manejo de señales de trading
+
+1.3 Manejo de Sesiones
+
+El sistema implementa un sofisticado manejo de sesiones que incluye:
+Autenticación
+
+async def authenticate(self):
+    status, message = await self.login(
+        self.username,
+        self.password,
+        self.user_data_dir
+    )
+    if status:
+        global_value.SSID = self.session_data.get("token")
+        self.is_logged = True
+    return status, message
+
+Persistencia de Sesión
+
+    Almacenamiento de tokens en archivo session.json
+    Manejo de cookies para mantener la sesión
+    Reconexión automática en caso de desconexión
+
+Estado de la Conexión
+
+    Monitoreo continuo del estado de la conexión
+    Reconexión automática con reintentos
+    Manejo de errores y timeouts
+
+1.4 Consideraciones de Seguridad
+Autenticación y Autorización
+
+    Uso de SSL/TLS para conexiones seguras
+    Manejo seguro de credenciales
+    Tokens de sesión encriptados
+
+Protección de Datos
+
+ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ssl_context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2
+ssl_context.minimum_version = ssl.TLSVersion.TLSv1_3
+
+Medidas de Seguridad Implementadas
+
+    Uso exclusivo de TLS 1.3
+    Verificación de certificados SSL
+    Protección contra ataques de intermediarios
+    Rate limiting para prevenir abuso de la API
+    Validación de datos de entrada
+
+Manejo de Errores
+
+    Logging detallado de errores
+    Manejo graceful de desconexiones
+    Reintentos con backoff exponencial
+
+Notas Importantes
+
+    Rate Limiting: La API implementa límites de tasa para prevenir el abuso:
+        Máximo de reconexiones
+        Delays entre operaciones
+        Límites de solicitudes por minuto
+    Manejo de Errores: Sistema robusto de manejo de errores:
+
+    try:
+        await self.connect()
+    except Exception as e:
+        logger.error(f"Connection error: {e}")
+        await self.reconnect()
+
+    Logging: Sistema comprensivo de logging para debugging y monitoreo:
+
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format='%(asctime)s %(message)s'
+    )
+
+Recomendaciones de Uso
+
+    Configuración:
+        Usar variables de entorno para credenciales
+        Configurar timeouts apropiados
+        Implementar manejo de errores personalizado
+    Seguridad:
+        No almacenar credenciales en código
+        Mantener actualizadas las dependencias
+        Usar conexiones seguras (SSL/TLS)
+    Rendimiento:
+        Implementar caché cuando sea posible
+        Manejar reconexiones de forma eficiente
+        Monitorear el uso de recursos
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist
+
+
+
+PyQuotex
+
+pyquotex is a Python library designed to easily integrate with the Quotex API, enabling automated trading operations. Fully open-source and licensed under MIT, the library provides features like order execution, balance checking, real-time market data collection, and more. Perfect for traders and developers looking to build efficient and customized solutions.
+
+View the Project on GitHub cleitonleonel/pyquotex
+🚨 Consideraciones y Advertencias
+Limitaciones de la API
+
+    Autenticación y Sesión:
+        La API utiliza un sistema de autenticación basado en websockets
+        Las sesiones pueden expirar y requerir reconexión
+        Posible bloqueo por parte de Cloudflare ante múltiples intentos de conexión automatizados
+    Restricciones Técnicas:
+        Requiere Python 3.8 o superior
+        Dependencia de OpenSSL en su última versión
+        Las conexiones websocket pueden ser inestables en ciertas condiciones de red
+    Operaciones:
+        Existe un límite en la frecuencia de operaciones
+        Algunas funcionalidades pueden no estar disponibles en modo demo
+        Los tiempos de expiración tienen formatos específicos que deben respetarse
+
+Mejores Prácticas
+
+    Conexión:
+
+    # Implementar reconexión automática
+    async def connect(attempts=5):
+     check, reason = await client.connect()
+     if not check:
+         attempt = 0
+         while attempt <= attempts:
+             if not await client.check_connect():
+                 check, reason = await client.connect()
+
+    Manejo de Activos:
+        Verificar siempre si el activo está disponible antes de operar
+        Utilizar la función get_available_asset() con el parámetro force_open
+        Implementar validaciones de horario de mercado
+    Operaciones:
+        Mantener un registro de todas las operaciones
+        Implementar límites de pérdidas y ganancias
+        No realizar múltiples operaciones simultáneas sin control
+    Gestión de Recursos:
+        Cerrar siempre las conexiones websocket después de su uso
+        Implementar timeouts en las operaciones
+        Gestionar adecuadamente la memoria en operaciones largas
+
+Manejo de Errores Comunes
+
+    Error de Conexión:
+
+    try:
+     await client.connect()
+    except Exception as e:
+     print(f"Error de conexión: {str(e)}")
+     # Implementar reconexión o manejo del error
+
+    Errores Comunes:
+        WebSocket connection failed: Problemas de red o servidor
+        Asset is closed: Activo no disponible para operar
+        Not enough money: Fondos insuficientes
+        Token rejected: Sesión expirada
+    Soluciones:
+        Implementar reintentos automáticos para errores de conexión
+        Validar estado de activos antes de operar
+        Verificar saldo antes de realizar operaciones
+        Manejar reconexión automática ante token expirado
+
+Consideraciones de Seguridad
+
+    Credenciales:
+        No almacenar credenciales en código
+        Utilizar variables de entorno o archivos de configuración seguros
+        Rotar regularmente las contraseñas
+    Conexión:
+        Utilizar siempre conexiones SSL/TLS
+        Verificar certificados SSL
+        Implementar timeouts adecuados
+    Datos:
+        No exponer información sensible en logs
+        Limpiar datos de sesión al cerrar
+        Mantener actualizadas las dependencias
+    Operaciones:
+        Implementar límites de operación
+        Validar todas las entradas
+        Mantener registros de auditoría
+
+Recomendaciones de Uso
+
+    Desarrollo:
+        Comenzar con cuenta demo
+        Realizar pruebas exhaustivas
+        Implementar logging detallado
+        Mantener el código modular
+    Producción: ```python
+    Ejemplo de configuración recomendada
+
+    client = Quotex( email=os.getenv(‘QUOTEX_EMAIL’), password=os.getenv(‘QUOTEX_PASSWORD’), lang=”es”, debug_ws_enable=False )
+
+Implementar manejo de errores
+
+try: check_connect, message = await client.connect() if check_connect: # Lógica de operación pass else: logger.error(f”Error de conexión: {message}”) finally: await cliente.close() ```
+
+    Monitoreo:
+        Implementar sistema de logs
+        Monitorear conexiones websocket
+        Controlar el estado de las operaciones
+        Implementar alertas
+    Gestión de Riesgo:
+        Establecer límites de pérdida
+        Implementar stops automáticos
+        Diversificar operaciones
+        Mantener registros detallados
+
+⚠️ Advertencias Importantes
+
+    Esta API es para uso educativo y de desarrollo.
+    Las operaciones financieras conllevan riesgos inherentes.
+    No se garantiza el funcionamiento continuo de la API.
+    Se recomienda implementar medidas de seguridad adicionales.
+    La plataforma puede cambiar sin previo aviso.
+
+📚 Recursos Adicionales
+
+    Grupo de Telegram para Soporte
+    Documentación Oficial de Python
+    Documentación de WebSocket
+
+🤝 Contribuciones
+
+Las contribuciones son bienvenidas. Por favor, seguir las mejores prácticas de desarrollo y documentar adecuadamente los cambios.
+
+This project is maintained by cleitonleonel
+
+Hosted on GitHub Pages — Theme by orderedlist

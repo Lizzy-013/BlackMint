@@ -1,0 +1,2878 @@
+MAIN.PY
+
+import asyncio
+import logging
+import time
+from core.bot import QuotexAIBot
+from settings.logger import init_logger
+from modo_manual_senal import modo_manual_observador 
+
+init_logger()
+
+async def esperar_nivel_y_operar(bot, operacion):
+    asset = operacion["asset"]
+    target_price = operacion["precio_objetivo"]
+    direction = operacion["direction"]
+    duracion = operacion["duracion"]
+    monto = operacion["monto"]
+
+    logging.info(f"🕒 Esperando que el precio llegue a {target_price} para ejecutar operación pendiente...")
+    max_espera = 60
+    start = time.time()
+
+    while time.time() - start < max_espera:
+        precio_actual = await bot.client.get_price(asset)
+        if direction == "call" and precio_actual <= target_price:
+            break
+        elif direction == "put" and precio_actual >= target_price:
+            break
+        await asyncio.sleep(1)
+    else:
+        logging.info("⌛ Nivel no alcanzado. Se omite operación.")
+        return
+
+    logging.info(f"🎯 Ejecutando en nivel óptimo: {precio_actual} ({direction}) | Duración: {duracion}s")
+    await bot.client.buy(
+        amount=monto,
+        asset=asset,
+        direction=direction,
+        duration=duracion
+    )
+    logging.info(f"✅ Operación ejecutada en {asset} hacia {direction} con duración {duracion}s")
+
+
+async def modo_normal(modo_operacion="local"):
+    modo_input = None
+    while modo_input not in ["real", "demo"]:
+        modo_input = input("¿Deseas operar en cuenta REAL o DEMO? [real/demo]: ").strip().lower()
+        if modo_input not in ["real", "demo"]:
+            print("❌ Opción inválida. Escribe 'real' o 'demo'.")
+
+    modo_seleccionado = "REAL" if modo_input == "real" else "PRACTICE"
+
+    bot = QuotexAIBot(modo=modo_seleccionado)
+    await bot.start(modo_operacion=modo_operacion)
+
+    while True:
+        operacion = await bot.analizar_y_decidir()
+
+        if not operacion["direction"]:
+            await asyncio.sleep(2)
+            continue
+
+        logging.info(f"📈 Dirección: {operacion['direction']} | Duración: {operacion['duracion']}s | Prob: {operacion['probabilidad']*100:.2f}%")
+
+        if operacion.get("esperar_nivel"):
+            await esperar_nivel_y_operar(bot, operacion)
+        else:
+            await bot.client.buy(
+                asset=operacion["asset"],
+                amount=operacion["monto"],
+                direction=operacion["direction"],
+                duration=operacion["duracion"],
+                is_demo=modo_seleccionado != "REAL"
+            )
+            logging.info(f"✅ Operación inmediata en {operacion['asset']} hacia {operacion['direction']}")
+
+        await asyncio.sleep(3)
+
+
+async def main():
+    modo = None
+    while modo not in ["1", "2", "3"]:
+        modo = input("🧠 ¿Modo de ejecución? [1] Normal | [2] Manual Observador | [3] Remoto ➤ ").strip()
+        if modo not in ["1", "2", "3"]:
+            print("❌ Opción inválida. Escribe 1, 2 o 3.")
+
+    if modo == "1":
+        await modo_normal(modo_operacion="local")
+    elif modo == "2":
+        await modo_manual_observador()
+    elif modo == "3":
+        await modo_normal(modo_operacion="remoto")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logging.info("Bot detenido por el usuario.")
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+CONFIG.INI 
+
+[cuenta]
+email = liryckblacksystem@gmail.com
+password = $upr3me13
+
+[parametros]
+probabilidad_minima = 0.45
+duracion_maxima = 120
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+UTILS/SENTIMENT.PY
+
+import logging
+
+async def obtener_sentimiento(client, asset):
+    try:
+        datos = await client.get_realtime_sentiment(asset)
+        if "sentiment" in datos:
+            return datos["sentiment"]
+    except Exception as e:
+        logging.warning(f"⚠️ Error en sentimiento: {e}")
+    
+    return {"buy": 50, "sell": 50}
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+UTILS/PATTERNS.PY
+
+import time
+import logging
+
+async def detectar_patrones_vela(client, asset, periodo=60):
+    """
+    Detecta patrones 'engulfing' y 'doji' usando la estructura correcta de velas dict.
+    """
+    try:
+        now = int(time.time())
+        candles = await client.get_candles(asset, end_from_time=now, offset=periodo*5, period=periodo)
+        if not isinstance(candles, list) or len(candles) < 3:
+            logging.warning("⚠️ Insuficientes velas para detectar patrones.")
+            return {"engulfing": 0, "doji": 0}
+
+        penultima_vela, ultima_vela = candles[-2], candles[-1]
+
+        # Verifica que las velas sean diccionarios y tengan las llaves correctas
+        if not all(isinstance(v, dict) for v in (penultima_vela, ultima_vela)):
+            logging.error(f"❌ Formato incorrecto de vela: {penultima_vela}, {ultima_vela}")
+            return {"engulfing": 0, "doji": 0}
+
+        required_keys = ["open", "close", "high", "low"]
+        if not all(k in penultima_vela and k in ultima_vela for k in required_keys):
+            logging.error(f"❌ Falta alguna clave en las velas: {penultima_vela}, {ultima_vela}")
+            return {"engulfing": 0, "doji": 0}
+
+        # Engulfing alcista: vela roja seguida de vela verde que cubre el cuerpo anterior
+        engulfing = int(
+            penultima_vela["close"] < penultima_vela["open"] and  # Roja
+            ultima_vela["open"] < ultima_vela["close"] and        # Verde
+            ultima_vela["open"] < penultima_vela["close"] and
+            ultima_vela["close"] > penultima_vela["open"]
+        )
+
+        cuerpo = abs(ultima_vela["close"] - ultima_vela["open"])
+        rango = ultima_vela["high"] - ultima_vela["low"]
+        doji = int(rango > 0 and cuerpo <= rango * 0.1)  # Evita división por cero
+
+        return {"engulfing": engulfing, "doji": doji}
+
+    except Exception as e:
+        logging.error(f"❌ Error detectando patrones: {str(e)}")
+        return {"engulfing": 0, "doji": 0}
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+UTILS/INDICATORS.PY
+
+import logging
+
+async def obtener_indicadores_tecnicos(client, asset):
+    indicadores = {}
+    try:
+        # RSI
+        rsi = await client.calculate_indicator(
+            asset=asset,
+            indicator="RSI",
+            params={"period": 14},
+            timeframe=60
+        )
+        indicadores["rsi"] = rsi.get("current", 50) if isinstance(rsi, dict) else 50
+
+        # MACD
+        macd = await client.calculate_indicator(
+            asset=asset,
+            indicator="MACD",
+            params={"fast_period": 12, "slow_period": 26, "signal_period": 9},
+            timeframe=60
+        )
+        # MACD puede venir como {"current": {"macd": ..., "signal": ..., "histogram": ...}}
+        indicadores["macd_histogram"] = macd.get("current", {}).get("histogram", 0) if isinstance(macd, dict) else 0
+
+        # Bollinger Bands
+        bb = await client.calculate_indicator(
+            asset=asset,
+            indicator="BOLLINGER",
+            params={"period": 20, "std": 2},
+            timeframe=60
+        )
+        upper = bb.get("current", {}).get("upper", 0) if isinstance(bb, dict) else 0
+        lower = bb.get("current", {}).get("lower", 0) if isinstance(bb, dict) else 0
+        indicadores["bb_volatilidad"] = upper - lower
+
+        # Estocástico
+        stoch = await client.calculate_indicator(
+            asset=asset,
+            indicator="STOCHASTIC",
+            params={"k_period": 14, "d_period": 3},
+            timeframe=60
+        )
+        indicadores["stoch_k"] = stoch.get("current", {}).get("k", 0) if isinstance(stoch, dict) else 0
+        indicadores["stoch_d"] = stoch.get("current", {}).get("d", 0) if isinstance(stoch, dict) else 0
+
+        # SMA
+        sma = await client.calculate_indicator(
+            asset=asset,
+            indicator="SMA",
+            params={"period": 20},
+            timeframe=60
+        )
+        indicadores["sma"] = sma.get("current", 0) if isinstance(sma, dict) else 0
+
+        # EMA
+        try:
+            ema = await client.calculate_indicator(
+                asset=asset,
+                indicator="EMA",
+                params={"period": 20},
+                timeframe=60
+            )
+            # Según la doc oficial de la API, 'current' está en la raíz del dict
+            ema_val = ema.get("current", 0) if isinstance(ema, dict) else 0
+
+            # Validar explícitamente que sea un número (float/int)
+            if not isinstance(ema_val, (int, float)):
+                logging.warning("⚠️ EMA recibido pero 'current' no es numérico. Se usará 0.")
+                ema_val = 0
+            indicadores["ema"] = ema_val
+
+        except Exception as e:
+            logging.warning(f"⚠️ Error solicitando EMA: {e}. Se usará 0.")
+            indicadores["ema"] = 0
+
+
+
+    except Exception as e:
+        logging.error(f"❌ Error en indicadores: {e}")
+
+    return indicadores
+
+def detectar_pivotes(data, ventana=5):
+    pivotes = {"support": [], "resistance": []}
+    lows = data["low"].tolist()
+    highs = data["high"].tolist()
+    for i in range(ventana, len(lows) - ventana):
+        if lows[i] == min(lows[i - ventana : i + ventana + 1]):
+            pivotes["support"].append(lows[i])
+        if highs[i] == max(highs[i - ventana : i + ventana + 1]):
+            pivotes["resistance"].append(highs[i])
+    return pivotes
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+UTILS/FIBONACCI.PY
+
+import time
+import logging
+
+async def calcular_fibonacci(client, asset, periodo=60, num_velas=5):
+    """
+    Calcula niveles de Fibonacci usando la estructura real (diccionario) de PyQuotex.
+    """
+    try:
+        now = int(time.time())
+        candles = await client.get_candles(asset, end_from_time=now, offset=periodo*num_velas, period=periodo)
+        if not isinstance(candles, list) or len(candles) < num_velas:
+            logging.error(f"Fibonacci: Velas insuficientes. Recibidas: {len(candles) if isinstance(candles, list) else 'N/A'}")
+            return {"fib_0": 0, "fib_382": 0, "fib_618": 0, "fib_100": 0}
+        
+        ultimas = candles[-num_velas:]
+        for vela in ultimas:
+            if not isinstance(vela, dict) or not all(k in vela for k in ["high", "low"]):
+                logging.error(f"Fibonacci: Vela inválida detectada: {vela}")
+                return {"fib_0": 0, "fib_382": 0, "fib_618": 0, "fib_100": 0}
+
+        maximo = max(v["high"] for v in ultimas)
+        minimo = min(v["low"] for v in ultimas)
+        rango = maximo - minimo
+
+        if rango == 0:
+            logging.warning("Fibonacci: Rango nulo en velas (todas con mismo precio).")
+            return {"fib_0": minimo, "fib_382": minimo, "fib_618": minimo, "fib_100": maximo}
+
+        return {
+            "fib_0": round(minimo, 5),
+            "fib_382": round(minimo + rango * 0.382, 5),
+            "fib_618": round(minimo + rango * 0.618, 5),
+            "fib_100": round(maximo, 5)
+        }
+
+    except Exception as e:
+        logging.error(f"Error en calcular_fibonacci ({asset}): {repr(e)}")
+        return {"fib_0": 0, "fib_382": 0, "fib_618": 0, "fib_100": 0}
+
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+ASSET_CHECKER.PY
+
+async def verificar_activo_abierto(client, asset_name):
+    try:
+        _, _, esta_abierto = await client.check_asset_open(asset_name)
+        return esta_abierto
+    except Exception:
+        return False
+
+def obtener_payout(client, asset_name):
+    try:
+        pagos = client.get_payment()
+        return pagos.get(asset_name, {}).get("turbo", {}).get("profit", 0) / 100
+    except Exception:
+        return 0
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+SETTINGS/LOGGER.PY
+
+import logging
+
+def init_logger(nombre="bot"):
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(message)s",
+        handlers=[logging.FileHandler(f"{nombre}.log", encoding="utf-8"), logging.StreamHandler()]
+    )
+
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+SETTINGS/CONFIG.PY
+
+import configparser
+import os
+
+def obtener_configuracion():
+    config = configparser.ConfigParser()
+    # Ajusta el path según tu estructura de carpetas
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    config_path = os.path.join(base_dir, "config.ini")
+    if not os.path.isfile(config_path):
+        raise FileNotFoundError(f"❌ config.ini no encontrado en: {config_path}")
+    config.read(config_path)
+    return config
+
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+MODELS/TRAIN_MODELS.PY
+
+import pandas as pd
+import joblib
+import os
+import logging
+from sklearn.metrics import classification_report, confusion_matrix
+
+MODELO_PATH = "models/xgb_model.pkl"
+HISTORIAL_PATH = "data/historial_operaciones.csv"
+
+def valida_modelo():
+    if not os.path.exists(MODELO_PATH):
+        print("❌ No existe el modelo entrenado. Corre el bot primero para generarlo.")
+        return
+    if not os.path.exists(HISTORIAL_PATH):
+        print("❌ No existe historial. Corre el bot primero para generarlo.")
+        return
+    df = pd.read_csv(HISTORIAL_PATH)
+    if "resultado" not in df.columns:
+        print("❌ Historial sin columna 'resultado'.")
+        return
+    X = df.drop(columns=["resultado"])
+    y = df["resultado"]
+    modelo = joblib.load(MODELO_PATH)
+    y_pred = modelo.predict(X)
+    print("=== Reporte de clasificación del modelo actual ===")
+    print(classification_report(y, y_pred))
+    print("=== Matriz de confusión ===")
+    print(confusion_matrix(y, y_pred))
+    print(f"=== Features usados ===\n{list(X.columns)}")
+    # Muestra ejemplos
+    print("\n=== Ejemplo de primeras predicciones ===")
+    for i, fila in enumerate(X.head(5).to_dict(orient="records")):
+        prob = modelo.predict_proba([list(fila.values())])[0][1]
+        print(f"Fila {i+1}: Probabilidad de subir: {prob:.3f} | Real: {y.iloc[i]}")
+
+if __name__ == "__main__":
+    valida_modelo()
+
+
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+MODELS/TRAIN_FROM_MARKET.PY
+
+import os
+import pandas as pd
+
+# Construcción de rutas absolutas y robustas
+base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+HISTORIAL_ORIG = os.path.join(base_dir, "data", "historial_operaciones.csv")
+HISTORIAL_LIMPIO = os.path.join(base_dir, "data", "historial_limpio.csv")
+RESUMEN = os.path.join(base_dir, "data", "resumen_estadistico.csv")
+
+def cargar_y_limpiar_historial(path):
+    if not os.path.exists(path):
+        print(f"❌ No se encontró el historial en: {path}")
+        return pd.DataFrame()
+    df = pd.read_csv(path)
+    print(f"📊 Registros originales: {len(df)}")
+    print(f"🔎 Columnas originales: {list(df.columns)}")
+    df = df.dropna().drop_duplicates()
+    if "resultado" not in df.columns:
+        print("⚠️ No se encontró la columna 'resultado'.")
+        return pd.DataFrame()
+    df = df[df["resultado"].isin([0, 1])]
+    if df.empty or len(df) < 30:
+        print("⚠️ Historial demasiado pequeño para análisis serio.")
+        return pd.DataFrame()
+    # Elimina columnas sin variación (excepto 'resultado')
+    columnas_utiles = [c for c in df.columns if c == "resultado" or df[c].nunique() > 1]
+    df = df[columnas_utiles]
+    return df
+
+def guardar_estadisticas(df, path):
+    resumen = df.describe()
+    resumen.to_csv(path)
+    print(f"📄 Estadísticas generales guardadas en: {path}")
+
+def selecciona_features_correlacion(df, umbral=0.02):
+    # Devuelve features útiles por correlación (sin eliminar del limpio, solo para referencia)
+    correlaciones = df.corr(numeric_only=True)["resultado"].drop("resultado").sort_values(ascending=False)
+    features_utiles = correlaciones[abs(correlaciones) > umbral].index.tolist()
+    print("\n=== Correlación con resultado ===")
+    print(correlaciones)
+    print(f"🧠 Features sugeridos para entrenamiento: {features_utiles}")
+    return features_utiles
+
+def balance_wins_losses(df):
+    conteo_resultados = df["resultado"].value_counts().sort_index()
+    print("\n=== Distribución de resultados ===")
+    print(f"❌ Perdidas (0): {conteo_resultados.get(0, 0)}")
+    print(f"✅ Ganadas (1): {conteo_resultados.get(1, 0)}")
+
+def guardar_historial_limpio(df, path):
+    # Siempre guarda todas las columnas limpias, nunca elimina por correlación aquí
+    df.to_csv(path, index=False)
+    print(f"\n✅ Historial limpio guardado en: {path}")
+
+def main():
+    df = cargar_y_limpiar_historial(HISTORIAL_ORIG)
+    if df.empty:
+        print("🚫 No hay historial suficiente para continuar.")
+        return
+    guardar_estadisticas(df, RESUMEN)
+    balance_wins_losses(df)
+    # Selección de features sugeridos (opcional)
+    selecciona_features_correlacion(df)
+    # Guardar historial limpio (todas las columnas limpias)
+    guardar_historial_limpio(df, HISTORIAL_LIMPIO)
+
+if __name__ == "__main__":
+    main()
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+MODELS/STATS_MODEL.PY
+
+import pandas as pd
+import logging
+import os
+
+RUTA_HISTORIAL = "data/historial_operaciones.csv"
+
+def cargar_historial():
+    if not os.path.exists(RUTA_HISTORIAL):
+        logging.warning("⚠️ No se encontró historial_operaciones.csv. Se usará uno vacío.")
+        return pd.DataFrame(columns=["rsi", "macd_histogram", "engulfing", "doji", "sentimiento_buy", "resultado"])
+    try:
+        return pd.read_csv(RUTA_HISTORIAL)
+    except Exception as e:
+        logging.error(f"❌ Error al cargar historial: {e}")
+        return pd.DataFrame(columns=["rsi", "macd_histogram", "engulfing", "doji", "sentimiento_buy", "resultado"])
+
+def calcular_probabilidad_estadistica(features_actuales):
+    df = cargar_historial()
+    if df is None or df.empty or len(df) < 10:
+        logging.warning("⚠️ Historial insuficiente para cálculo estadístico.")
+        return 0.5
+
+    try:
+        condiciones = []
+
+        rsi = features_actuales.get("rsi", 50)
+        if rsi < 30:
+            condiciones.append(df["rsi"] < 30)
+        elif rsi > 70:
+            condiciones.append(df["rsi"] > 70)
+        else:
+            condiciones.append((df["rsi"] >= 30) & (df["rsi"] <= 70))
+
+        macd = features_actuales.get("macd_histogram", 0)
+        if macd > 0:
+            condiciones.append(df["macd_histogram"] > 0)
+        else:
+            condiciones.append(df["macd_histogram"] <= 0)
+
+        engulfing = features_actuales.get("engulfing", 0)
+        condiciones.append(df["engulfing"] == engulfing)
+
+        doji = features_actuales.get("doji", 0)
+        condiciones.append(df["doji"] == doji)
+
+        sentimiento = features_actuales.get("sentimiento_buy", 50)
+        condiciones.append(df["sentimiento_buy"] >= sentimiento - 10)
+
+        filtro = condiciones[0]
+        for cond in condiciones[1:]:
+            filtro &= cond
+
+        subset = df[filtro]
+
+        if len(subset) < 5:
+            logging.info("⚠️ Muy pocos datos coincidentes. Usando probabilidad neutra.")
+            return 0.5
+
+        probabilidad = subset["resultado"].mean()
+        return round(probabilidad, 4)
+
+    except Exception as e:
+        logging.error(f"❌ Error al calcular probabilidad estadística: {e}")
+        return 0.5
+
+---------------------------------------------------------------------------------------------------------------------------
+
+MODELS/MODEL_MANAGER.PY
+
+import os
+import pandas as pd
+import xgboost as xgb
+import joblib
+import numpy as np
+import logging
+import time
+import configparser
+from sklearn.model_selection import StratifiedKFold
+from sklearn.metrics import accuracy_score
+
+from utils.indicators import obtener_indicadores_tecnicos
+from utils.sentiment import obtener_sentimiento
+from utils.patterns import detectar_patrones_vela
+from utils.fibonacci import calcular_fibonacci
+
+def cargar_historial_limpio():
+    """Carga historial_operaciones.csv y aplica limpieza básica (sin empates, sin columnas constantes)."""
+    if not os.path.exists(HISTORIAL_PATH):
+        logging.warning("⚠️ No se encontró historial_operaciones.csv. Se usará uno vacío.")
+        return pd.DataFrame()
+    try:
+        df = pd.read_csv(df = cargar_historial_limpio())
+    except Exception as e:
+        logging.error(f"❌ Error leyendo historial: {e}")
+        return pd.DataFrame()
+    df = df.dropna().drop_duplicates()
+    if "resultado" not in df.columns:
+        logging.warning("⚠️ Historial sin columna 'resultado'.")
+        return pd.DataFrame()
+    df = df[df["resultado"].isin([0, 1])]
+    df = df.loc[:, df.nunique() > 1]
+    return df
+
+
+MODELO_PATH = "models/xgb_model.pkl"
+HISTORIAL_PATH = os.path.join(os.path.dirname(__file__), "../data/historial_operaciones.csv")
+CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../settings/config.ini")
+
+def leer_probabilidad_minima_desde_ini():
+    config = configparser.ConfigParser()
+    config.read(CONFIG_PATH)
+    try:
+        return float(config["parametros"]["probabilidad_minima"])
+    except:
+        logging.warning("⚠️ No se pudo leer probabilidad_minima. Usando 0.7")
+        return 0.7
+
+async def entrenar_y_validar_modelo(df):
+    X = df.drop(columns=["resultado"])
+    y = df["resultado"]
+
+    if len(X) < 40:
+        logging.warning("⚠️ No hay suficientes datos para entrenar. Se omite entrenamiento.")
+        return
+    
+    modelo = xgb.XGBClassifier(
+
+        n_estimators=100,
+        max_depth=3,
+        learning_rate=0.1,
+        eval_metric="logloss"
+    )
+
+    prob_min = leer_probabilidad_minima_desde_ini()
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+    y_true, y_pred = [], []
+
+    for train_idx, test_idx in skf.split(X, y):
+        modelo.fit(X.iloc[train_idx], y.iloc[train_idx])
+        y_prob = modelo.predict_proba(X.iloc[test_idx])[:, 1]
+        y_fold = (y_prob >= prob_min).astype(int)
+        y_true.extend(y.iloc[test_idx])
+        y_pred.extend(y_fold)
+
+    acc = accuracy_score(y_true, y_pred)
+    logging.info(f"📊 Validación cruzada completa. Accuracy global con umbral {prob_min:.2f}: {acc:.4f}")
+
+    # Entrenamiento final
+    modelo.fit(X, y)
+    os.makedirs(os.path.dirname(MODELO_PATH), exist_ok=True)
+    joblib.dump(modelo, MODELO_PATH)
+    logging.info("✅ Modelo entrenado y guardado.")
+
+async def entrenar_si_es_necesario(client=None, asset=None, min_historial=40, n_casos=200, periodo=60):
+    df = None
+    try:
+        if os.path.exists(HISTORIAL_PATH):
+            df = pd.df = cargar_historial_limpio()(HISTORIAL_PATH)
+
+            # ✅ Limpiar historial (quitar empates y columnas inútiles)
+            df = df[df["resultado"].isin([0, 1])]
+            df = df.loc[:, df.nunique() > 1]  # Quita columnas con un solo valor
+
+
+            # ✅ Limpieza mínima: eliminar empates y columnas basura
+            if "resultado" in df.columns:
+                df = df[df["resultado"].isin([0, 1])]  # Solo pérdidas y ganancias
+
+                # Opcional: quitar columnas con varianza casi nula
+                df = df.loc[:, df.nunique() > 1]
+
+    except Exception as e:
+        logging.error(f"❌ Error leyendo historial: {e}")
+        df = None
+
+    if df is None or len(df) < min_historial:
+        if client and asset:
+            logging.info(f"🔄 Creando historial desde {asset}...")
+            try:
+                now = int(time.time())
+                candles = await client.get_candles(asset, end_from_time=now, offset=periodo*n_casos, period=periodo)
+                if not candles or len(candles) < min_historial+20:
+                    logging.error(f"⚠️ Velas insuficientes para {asset}.")
+                    return
+                datos = []
+                for i in range(20, len(candles)):
+                    try:
+                        indicadores = await obtener_indicadores_tecnicos(client, asset)
+                        sentimiento = await obtener_sentimiento(client, asset)
+                        patrones = await detectar_patrones_vela(client, asset)
+                        fibonacci = await calcular_fibonacci(client, asset)
+                        features = {
+                            **indicadores,
+                            "sentimiento_buy": sentimiento["buy"],
+                            "sentimiento_sell": sentimiento["sell"],
+                            **patrones,
+                            **fibonacci
+                        }
+                        actual = candles[i]
+                        resultado = int(actual["close"] > actual["open"])
+                        fila = features.copy()
+                        fila["resultado"] = resultado
+                        datos.append(fila)
+                    except Exception as e:
+                        logging.warning(f"Error en fila {i}: {e}")
+                if not datos:
+                    logging.error("❌ No se generó historial.")
+                    return
+                df = pd.DataFrame(datos)
+                os.makedirs(os.path.dirname(HISTORIAL_PATH), exist_ok=True)
+                df.to_csv(HISTORIAL_PATH, index=False)
+                logging.info(f"✅ Historial creado con {len(df)} registros.")
+
+                # --- Limpieza automática del historial ---
+                from models.train_from_market import main as limpiar_historial
+                limpiar_historial()
+                logging.info("✅ Historial limpiado automáticamente tras la recolección de datos.")
+
+            except Exception as e:
+                logging.error(f"❌ Error creando historial: {repr(e)}")
+                return
+        else:
+            logging.error("❌ No hay historial ni parámetros para generarlo.")
+            return
+
+    # Entrenamiento y validación cruzada
+    if df is not None and "resultado" in df.columns:
+        await entrenar_y_validar_modelo(df)
+
+async def predecir_machine_learning(features, client=None, asset=None):
+    try:
+        if not os.path.exists(MODELO_PATH):
+            await entrenar_si_es_necesario(client=client, asset=asset)
+        if not os.path.exists(MODELO_PATH):
+            logging.warning("⚠️ Modelo aún no disponible. Usando 0.5")
+            return 0.5
+        modelo = joblib.load(MODELO_PATH)
+        feature_names = modelo.get_booster().feature_names
+        for n in feature_names:
+            if n not in features:
+                logging.error(f"❌ Falta el feature obligatorio '{n}'.")
+                return 0.5
+        X = np.array([[float(features.get(n, 0)) for n in feature_names]])
+        prob = modelo.predict_proba(X)[0][1]
+        return round(prob, 4)
+    except Exception as e:
+        logging.error(f"⚠️ Error en predicción ML: {e}")
+        return 0.5
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+ML_WRAPPER.PY
+
+# core/ml_wrapper.py
+import os, json, time, threading, logging
+from typing import Dict, List
+import math
+import logging # Asegúrate de que este import esté al inicio del archivo si no lo está
+
+logger = logging.getLogger(__name__)
+
+# --- Fallback clásico (tu pipeline actual) ---
+try:
+    from models.model_manager import predecir_machine_learning as _ml_clasico_async
+except Exception as e:
+    _ml_clasico_async = None
+    logger.warning(f"[ML] No se pudo importar el modelo clásico: {e}")
+
+# --- Refuerzo opcional (scikit-learn MLP ligero) ---
+try:
+    from models import nn_refuerzo as _nnr  # nuevo módulo, carga joblib si existe
+    NNR_OK = True
+except Exception as e:
+    _nnr = None
+    NNR_OK = False
+    logger.warning(f"[ML] Refuerzo (nn_refuerzo) no disponible: {e}")
+
+# Dependencias ligeras
+try:
+    import numpy as np
+    NUMPY_OK = True
+except Exception:
+    np = None
+    NUMPY_OK = False
+
+try:
+    import pandas as pd
+    PANDAS_OK = True
+except Exception:
+    pd = None
+    PANDAS_OK = False
+
+try:
+    from sklearn.preprocessing import StandardScaler
+    SKLEARN_OK = True
+except Exception:
+    StandardScaler = None
+    SKLEARN_OK = False
+
+# Paths y parámetros
+STATE_PATH  = os.path.join("data", "ml_state.json")
+DATA_PATH   = os.path.join("data", "historial_operaciones.csv")  # Unificado con executor
+os.makedirs("models", exist_ok=True)
+os.makedirs("data", exist_ok=True)
+
+# Reentrenamiento
+OPS_UMBRAL   = 200
+HORAS_UMBRAL = 24
+MIN_SAMPLES  = 150
+
+def _peso_refuerzo() -> float:
+    try:
+        v = float(os.getenv("REFUERZO_WEIGHT", "0.30"))
+        return max(0.0, min(0.9, v))
+    except Exception:
+        return 0.30
+
+_training_flag = False
+_lock = threading.Lock()
+
+def _load_state():
+    try:
+        if os.path.exists(STATE_PATH):
+            with open(STATE_PATH, "r") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {"ops_since_train": 0, "last_train_ts": 0}
+
+def _save_state(st):
+    try:
+        with open(STATE_PATH, "w") as f:
+            json.dump(st, f)
+    except Exception as e:
+        logger.error(f"[ML] No se pudo guardar estado: {e}")
+
+def _refuerzo_disponible() -> bool:
+    if os.getenv("DISABLE_REFUERZO", "0") == "1":
+        return False
+    if not NNR_OK:
+        return False
+    try:
+        return _nnr.cargar_modelo()
+    except Exception:
+        return False
+
+def _features_a_float(features: Dict) -> Dict:
+    out = {}
+    for k, v in (features or {}).items():
+        try:
+            out[k] = float(0 if v is None else v)
+        except Exception:
+            out[k] = 0.0
+    return out
+
+def _combinar_probabilidades(p_clasico: float, p_refuerzo: float, w_ref: float) -> float:
+    """
+    Combina dos probabilidades (clásica y de refuerzo) usando una media ponderada 
+    en el espacio log-odds (logit) para mayor precisión.
+    """
+    try:
+        p_cl = float(p_clasico)
+        p_rf = float(p_refuerzo)
+        w = float(max(0.0, min(1.0, w_ref)))
+        
+        # ----------------------------------------------------
+        # --> ESTA ES LA PARTE CRÍTICA CON 'epsilon'
+        epsilon = 1e-9 # Un valor muy pequeño para evitar log(0) o divisiones por cero
+        # ----------------------------------------------------
+
+        def _logit(p):
+            """Convierte probabilidad a log-odds."""
+            # Se asegura de que p esté estrictamente entre epsilon y 1 - epsilon
+            p = max(epsilon, min(1 - epsilon, p))
+            return math.log(p / (1 - p))
+
+        def _sigmoid(x):
+            """Convierte log-odds de nuevo a probabilidad."""
+            # Implementación robusta para evitar desbordamientos
+            if x >= 0:
+                return 1 / (1 + math.exp(-x))
+            else:
+                return math.exp(x) / (1 + math.exp(x))
+        
+        # Convertir probabilidades a log-odds
+        logit_cl = _logit(p_cl)
+        logit_rf = _logit(p_rf)
+
+        # Promedio ponderado de los log-odds
+        logit_combinado = (1.0 - w) * logit_cl + w * logit_rf
+        
+        # Convertir de vuelta a probabilidad
+        prob_final = _sigmoid(logit_combinado)
+        return round(max(0.0, min(1.0, prob_final)), 4)
+
+    except (ValueError, OverflowError, TypeError) as e:
+        logging.error(f"[ML Wrapper] Error en _combinar_probabilidades: {e}. Usando p_clasico como fallback.")
+        # Fallback seguro que devuelve la probabilidad clásica si hay un error
+        return round(max(0.0, min(1.0, float(p_clasico))), 4)
+
+async def predecir_ml_unificado(features: Dict, client=None, asset=None) -> float:
+    features = _features_a_float(features)
+
+    base_prob = 0.5
+    if _ml_clasico_async:
+        try:
+            base_prob = float(await _ml_clasico_async(features, client=client, asset=asset))
+        except Exception as e:
+            logger.warning(f"[ML] Fallback clásico falló: {e}")
+            base_prob = 0.5
+
+    if _refuerzo_disponible():
+        try:
+            p_ref = float(_nnr.predecir(features))
+            return _combinar_probabilidades(base_prob, p_ref, _peso_refuerzo())
+        except Exception as e:
+            logger.warning(f"[ML] Refuerzo disponible pero falló predicción: {e}")
+            return round(max(0.0, min(1.0, base_prob)), 4)
+
+    return round(max(0.0, min(1.0, base_prob)), 4)
+
+def registrar_operacion(features: Dict, resultado: int):
+    if os.getenv("DISABLE_TRAIN", "0") == "1":
+        return
+
+    st = _load_state()
+    st["ops_since_train"] = int(st.get("ops_since_train", 0)) + 1
+    _save_state(st)
+
+    th = threading.Thread(target=_maybe_train_refuerzo, daemon=True)
+    th.start()
+
+def _maybe_train_refuerzo():
+    global _training_flag
+    if not (NNR_OK and PANDAS_OK and SKLEARN_OK and NUMPY_OK):
+        return
+    if os.getenv("DISABLE_REFUERZO", "0") == "1":
+        return
+
+    if _training_flag:
+        return
+    with _lock:
+        if _training_flag:
+            return
+        _training_flag = True
+
+    try:
+        st = _load_state()
+        ops = int(st.get("ops_since_train", 0))
+        last_ts = float(st.get("last_train_ts", 0))
+        age_h = (time.time() - last_ts) / 3600.0 if last_ts > 0 else 999.0
+
+        if not os.path.exists(DATA_PATH):
+            return
+        df = pd.read_csv(DATA_PATH)
+        if df is None or df.empty:
+            return
+
+        if "target" in df.columns:
+            y = df["target"].astype(int)
+            X = df.drop(columns=["target"])
+        elif "resultado" in df.columns:
+            df = df[df["resultado"].isin([0, 1])].copy()
+            y = df["resultado"].astype(int)
+            X = df.drop(columns=["resultado"])
+        else:
+            logger.warning("[ML] No hay columna target/resultado para entrenar refuerzo.")
+            return
+
+        X = X.select_dtypes(include=["number"]).fillna(0.0)
+        n_samples = int(len(y))
+        if n_samples < MIN_SAMPLES:
+            return
+
+        if not (ops >= OPS_UMBRAL or age_h >= HORAS_UMBRAL):
+            return
+
+        try:
+            corr_df = X.copy()
+            corr_df["__y__"] = y.values
+            corr = corr_df.corr(numeric_only=True)["__y__"].dropna()
+            selected = [f for f, c in corr.items() if (f != "__y__" and abs(float(c)) >= 0.05)]
+            if not selected:
+                selected = list(X.columns)
+            X = X[selected]
+        except Exception as e:
+            logger.warning(f"[ML] Error calculando correlación, se usan todas las columnas: {e}")
+
+        try:
+            feats_list: List[Dict] = [dict(zip(X.columns, map(float, row))) for row in X.to_numpy()]
+            ok = _nnr.entrenar_modelo(feats_list, y.astype(int).tolist())
+            if ok:
+                st["ops_since_train"] = 0
+                st["last_train_ts"] = time.time()
+                _save_state(st)
+                logger.info("[ML] Refuerzo entrenado y guardado (models/nn_refuerzo.joblib).")
+        except Exception as e:
+            logger.error(f"[ML] Error entrenando refuerzo: {e}")
+
+    except Exception as e:
+        logger.error(f"[ML] Error en _maybe_train_refuerzo: {e}")
+    finally:
+        _training_flag = False
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+CORE/TRADE_EXECUTOR.PY
+
+import sys, os
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from datetime import datetime, timedelta
+import logging, asyncio, csv, os
+import time
+from settings.config import obtener_conﬁguracion
+from core.adaptive_memory import actualizar_memoria
+
+# --- Espera remota con archivo ---
+import csv
+import time
+import os
+
+def esperar_nuevo_resultado_csv(nombre_archivo="data/resultados_remotos.csv", timeout=300):
+    """
+    Espera hasta que haya una nueva línea en el archivo CSV (historial remoto).
+    Útil para sincronizar operaciones remotas y no depender de IDs.
+    """
+    print("[REMOTO] Esperando resultado remoto (por archivo CSV)...")
+    t0 = time.time()
+    prev_len = 0
+    if os.path.exists(nombre_archivo):
+        with open(nombre_archivo, "r") as f:
+            prev_len = sum(1 for _ in f)
+    while True:
+        if os.path.exists(nombre_archivo):
+            with open(nombre_archivo, "r") as f:
+                lines = list(f)
+                if len(lines) > prev_len:
+                    print("[REMOTO] Nuevo resultado recibido.")
+                    return lines[-1]
+        if time.time() - t0 > timeout:
+            print("[REMOTO] Tiempo de espera agotado.")
+            return None
+        time.sleep(1)
+
+config = obtener_conﬁguracion()
+PROBABILIDAD_MINIMA = float(config["parametros"]["probabilidad_minima"])
+DURACION_INI = int(config["parametros"]["duracion_maxima"])
+
+if DURACION_INI not in (30, 60, 90, 120):
+    logging.warning(f"⚠️ duracion_maxima en config.ini ({DURACION_INI}) no es válida. Usando 60s por defecto.")
+    DURACION_INI = 60
+
+def obtener_duracion_si_tiempo_suficiente(duracion_objetivo):
+    """
+    Retorna la duración solicitada si quedan al menos 5s antes del cierre de vela actual.
+    """
+    ahora = int(time.time())
+    segundos_restantes = 60 - (ahora % 60)
+    if segundos_restantes < 5:
+        logging.info(f"⏳ Solo quedan {segundos_restantes}s para cierre de vela. Esperando siguiente...")
+        return None
+    return duracion_objetivo
+
+def get_expiration_time_quotex(timestamp, duration):
+    now_date = datetime.fromtimestamp(timestamp)
+    shift = 0
+    if now_date.second >= 30:
+        shift = 1
+    exp_date = now_date.replace(second=0, microsecond=0)
+    exp_date = exp_date + timedelta(minutes=int(duration / 60) + shift)
+    return int(exp_date.timestamp())
+
+# --- INICIO DE LA MODIFICACIÓN ---
+# 1. La función ahora recibe 'bot' en lugar de 'client'
+async def ejecutar_con_autoaprendizaje(bot, decision, modo_operacion="local"):
+    # Se usa 'bot.client' para acceder al cliente de la API
+    saldo_actual = await bot.client.get_balance()
+# --- FIN DE LA MODIFICACIÓN ---
+    if saldo_actual is None or saldo_actual <= 0:
+        logging.warning(f"🚫 Saldo insuﬁciente (${saldo_actual}). El bot se detiene.")
+        return
+    if saldo_actual < decision["monto"]:
+        logging.warning(f"🚫 Saldo (${saldo_actual:.2f}) menor al monto de la operación (${decision['monto']:.2f}). No se opera.")
+        return
+
+    duracion = obtener_duracion_si_tiempo_suficiente(decision.get("duracion", DURACION_INI))
+    if duracion is None:
+        return # No operar si no hay tiempo suﬁciente
+    decision["duracion"] = duracion
+
+    if not all(k in decision for k in ("probabilidad", "monto", "asset", "direction", "duracion", "features")):
+        logging.error(f"❌ Decisión incompleta o corrupta: {decision}")
+        return
+
+    if decision["probabilidad"] < PROBABILIDAD_MINIMA:
+        logging.info(f"⏳ Probabilidad {decision['probabilidad']*100:.1f}% insuﬁciente. Esperando...")
+        return
+
+    # ✅ FILTRO EXTRA: evita operar cuando señales técnicas y ML divergen demasiado
+    rsi = decision["features"].get("rsi", 50)
+    macd = decision["features"].get("macd_histogram", 0)
+    if 45 <= rsi <= 55 and abs(macd) < 0.05:
+        logging.info("⚠️ Señal descartada por mercado lateral sin fuerza (RSI neutro y MACD plano).")
+        return
+    if decision["probabilidad"] < 0.8 and decision.get("nivel_sr") is None:
+        logging.info("⚠️ Señal descartada: probabilidad moderada sin soporte/resistencia cercano.")
+        return
+    # FIN FILTRO EXTRA
+
+    # ====== INICIO PARCHE REMOTO/AMBOS ======
+    if modo_operacion in ("remoto", "ambos"):
+        from telegram_bridge.enviar_senal import enviar_senal_todos
+        enviar_senal_todos(
+            decision["asset"],
+            decision["direction"],
+            decision["monto"],
+            decision["duracion"]
+        )
+        logging.info(f"🚀 Señal enviada por Telegram a ejecutores remotos: {decision['asset']} | {decision['direction']} | {decision['monto']} | {decision['duracion']}")
+        if modo_operacion == "remoto":
+            esperar_nuevo_resultado_csv()
+            return
+
+    # ====== FIN PARCHE REMOTO/AMBOS ======
+
+    try:
+        # --- MODIFICACIÓN: Se usa 'bot.client' ---
+        status, buy_info = await bot.client.buy(
+        # --- FIN DE LA MODIFICACIÓN ---
+            amount=decision["monto"],
+            asset=decision["asset"],
+            direction=decision["direction"],
+            duration=decision["duracion"]
+        )
+
+        if not status or not buy_info or "id" not in buy_info:
+            if isinstance(buy_info, str) and "not_money" in buy_info:
+                logging.error("🚫 No hay dinero suﬁciente para operar. El bot se detiene.")
+                os._exit(0)
+            logging.warning(f"⚠️ La operación en {decision['asset']} no se ejecutó correctamente. buy_info: {buy_info}")
+            return
+
+        op_id = buy_info["id"]
+
+        tiempo_actual = int(time.time())
+        tiempo_expiracion = None
+        for key in ["expiration_time", "expiration", "exp_time", "close_time"]:
+            if key in buy_info:
+                tiempo_expiracion = int(buy_info[key])
+                break
+        if tiempo_expiracion is None:
+            proximo_cierre = tiempo_actual - (tiempo_actual % duracion) + duracion
+            tiempo_expiracion = proximo_cierre
+
+        segundos_restantes = tiempo_expiracion - tiempo_actual
+        if segundos_restantes < 0:
+            segundos_restantes = duracion
+
+        for s in range(segundos_restantes, 0, -1):
+            print(f"Restando {s} segundos ...", end='\r', flush=True)
+            await asyncio.sleep(1)
+
+        # --- MODIFICACIÓN: Se usa 'bot.client' ---
+        resultado_win = await bot.client.check_win(op_id)
+        profit = await bot.client.get_profit() if asyncio.iscoroutinefunction(bot.client.get_profit) else bot.client.get_profit()
+        # --- FIN DE LA MODIFICACIÓN ---
+
+        if resultado_win is None or profit == 0.0:
+            resultado = 2 # Empate
+            logging.info(
+                f"🤝 Operación EMPATE en {decision['asset']} | Proﬁt: ${profit:.2f} (Empate, monto devuelto)"
+            )
+        elif resultado_win:
+            resultado = 1
+            logging.info(
+                f"✅ Operación GANADA en {decision['asset']} | Proﬁt: ${profit:.2f}"
+            )
+        else:
+            resultado = 0
+            logging.info(
+                f"❌ Operación PERDIDA en {decision['asset']} | Proﬁt: ${profit:.2f}"
+            )
+        
+        # --- INICIO: NUEVA LÓGICA PARA ACTUALIZAR RACHAS ---
+        # 2. Se actualizan las rachas en el objeto 'bot'
+        if resultado == 1: # Ganada
+            bot.racha_ganadora += 1
+            bot.racha_perdedora = 0
+        elif resultado == 0: # Perdida
+            bot.racha_perdedora += 1
+            bot.racha_ganadora = 0
+        # Si es empate, las rachas no cambian.
+        # --- FIN: NUEVA LÓGICA ---
+
+        guardar_dato_entrenamiento(decision["features"], resultado)
+
+        # --- Registro para ML/LSTM automático ---
+        from core.ml_wrapper import registrar_operacion
+
+        if resultado in (0, 1) and decision.get("features"):
+            ganada = resultado == 1
+            registrar_operacion(decision["features"], ganada)
+
+        # ------- INICIO PARCHE ADAPTATIVO -------
+        try:
+            from core.adaptive_memory import actualizar_memoria
+            señal_adaptativa = {
+                "rsi": round(decision["features"].get("rsi", 50), -1),
+                "macd": round(decision["features"].get("macd_histogram", 0), 1),
+                "tendencia": decision.get("tipo_mercado", "desconocido"),
+                "patron": decision["features"].get("engulﬁng", 0),
+                "patron_bear": decision["features"].get("engulﬁng_bear", 0),
+                "doji": decision["features"].get("doji", 0)
+            }
+            actualizar_memoria(señal_adaptativa, resultado)
+        except Exception as e:
+            logging.error(f"❌ Error al actualizar memoria adaptativa: {e}")
+        # -------- FIN PARCHE ADAPTATIVO --------
+
+        # --- MODIFICACIÓN: Se usa 'bot.client' y se accede a 'bot' directamente ---
+        # ✅ Veriﬁcación de stop win / stop loss
+        saldo_despues = await bot.client.get_balance()
+        ganancia_total = saldo_despues - bot.saldo_inicial
+
+        if bot.stop_win_abs > 0 and ganancia_total >= bot.stop_win_abs:
+            logging.info(f"🎉 ¡Stop WIN alcanzado! Ganancia total: +${ganancia_total:.2f}")
+            os._exit(0)
+
+        if bot.stop_loss_abs > 0 and ganancia_total <= -bot.stop_loss_abs:
+            logging.warning(f"🚨 ¡Stop LOSS alcanzado! Pérdida total: -${abs(ganancia_total):.2f}")
+            os._exit(0)
+        # --- FIN DE LA MODIFICACIÓN ---
+
+    except Exception as e:
+        logging.error(f"❌ Error al ejecutar operación en {decision.get('asset','N/A')}: {e}")
+
+def guardar_dato_entrenamiento(features, resultado):
+    fila = features.copy()
+    fila["resultado"] = resultado
+    campos = sorted(fila.keys())
+
+    archivo = "data/historial_operaciones.csv"
+    escribir_encabezado = not os.path.exists(archivo)
+
+    try:
+        with open(archivo, "a", newline="") as f:
+            writer = csv.DictWriter(f, ﬁeldnames=campos)
+            if escribir_encabezado:
+                writer.writeheader()
+            writer.writerow(fila)
+    except Exception as e:
+        logging.error(f"❌ Error al guardar historial de entrenamiento: {e}")
+
+class PingFilter(logging.Filter):
+    def ﬁlter(self, record):
+        return "Sending ping" not in record.getMessage()
+
+for handler in logging.getLogger().handlers:
+    if isinstance(handler, logging.StreamHandler):
+        handler.addFilter(PingFilter())
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+CORE/STRATEGY.PY
+
+from models.model_manager import predecir_machine_learning
+from models.stats_model import calcular_probabilidad_estadistica
+from utils.indicators import obtener_indicadores_tecnicos, detectar_pivotes
+from utils.sentiment import obtener_sentimiento
+from utils.patterns import detectar_patrones_vela
+from utils.fibonacci import calcular_fibonacci
+from settings.config import obtener_configuracion
+from core.adaptive_memory import score_señal, señales_similares
+
+import pandas as pd
+import time
+import logging
+
+config = obtener_configuracion()
+DURACION_INI = int(config["parametros"]["duracion_maxima"])
+PROB_MIN = float(config["parametros"]["probabilidad_minima"])
+
+def forzar_duracion_valida(valor):
+    """
+    Redondea la duración sugerida al múltiplo válido más cercano (30, 60, 90, 120).
+    """
+    valores_validos = [30, 60, 90, 120]
+    return min(valores_validos, key=lambda x: abs(x - valor))
+
+from core.adaptive_memory import score_señal, señales_similares  # Agrega este import al inicio del archivo
+
+async def analizar_mercado_y_decidir(client, asset, duracion_maxima=120):
+    saldo_actual = await client.get_balance()
+    if saldo_actual is None or saldo_actual <= 1:
+        return {
+            "asset": asset,
+            "direction": None,
+            "duracion": 0,
+            "features": {},
+            "probabilidad": 0,
+            "nivel_sr": None,
+            "tipo_sr": None,
+            "esperar_nivel": False,
+            "precio_objetivo": 0
+        }
+
+    indicadores = await obtener_indicadores_tecnicos(client, asset)
+    sentimiento = await obtener_sentimiento(client, asset)
+    patrones = await detectar_patrones_vela(client, asset)
+    fibonacci = await calcular_fibonacci(client, asset)
+
+    candles = await client.get_candles(asset=asset, period=60, end_from_time=int(time.time()), offset=300)
+    df_recent = pd.DataFrame(candles)
+    pivotes = detectar_pivotes(df_recent, ventana=5)
+    tipo_mercado = detectar_regimen_mercado(df_recent)
+    precio_actual = df_recent["close"].iloc[-1]
+    nivel_sr = tipo_sr = None
+
+    direction = decidir_direccion(sentimiento, patrones, indicadores, tipo_mercado)
+    fluct_direccion = detectar_fluctuacion_extrema_y_reversion(df_recent)
+    if fluct_direccion:
+        direction = fluct_direccion
+
+    if direction == "call" and pivotes["support"]:
+        nivel_sr = max([p for p in pivotes["support"] if p < precio_actual], default=None)
+        tipo_sr = "support"
+    elif direction == "put" and pivotes["resistance"]:
+        nivel_sr = min([p for p in pivotes["resistance"] if p > precio_actual], default=None)
+        tipo_sr = "resistance"
+
+    features_raw = {
+        **indicadores,
+        "sentimiento_buy": sentimiento.get("buy", 50),
+        "sentimiento_sell": sentimiento.get("sell", 50),
+        **patrones,
+        **fibonacci
+    }
+
+    # Seguridad: reemplaza None con 0
+    features = {k: (0 if v is None else v) for k, v in features_raw.items()}
+
+    # -------- BLOQUE MEJORADO --------
+    from core.pesos_dinamicos import combinar_probabilidades
+    from core.ml_wrapper import predecir_ml_unificado  # agregar al inicio si no está
+
+    # 🔹 Probabilidades base
+    prob_ml = await predecir_ml_unificado(features, client=client, asset=asset) or 0.5
+    prob_stats = calcular_probabilidad_estadistica(features) or 0.5
+    prob_patrones = calcular_probabilidad_patrones(patrones, sentimiento, indicadores) or 0.5
+
+    # 🔹 Consenso inicial (más robusto)
+    prob_combinada = (
+        0.5 * prob_ml +
+        0.3 * prob_patrones +
+        0.2 * prob_stats
+    )
+
+    # 🔹 Ajustes por confluencia y condiciones extremas
+    confluencia_score = await evaluar_confluencia_1_a_5_min(client, asset)
+    if confluencia_score >= 3:
+        prob_combinada += 0.05
+    if indicadores.get("rsi", 50) < 25 or indicadores.get("rsi", 50) > 75:
+        prob_combinada += 0.05
+    if patrones.get("engulfing") == 1 and sentimiento.get("buy", 50) > 60:
+        prob_combinada += 0.05
+
+    # 🔹 Penalización si hay señales dudosas
+    if prob_stats < 0.45 and prob_ml < 0.55:
+        prob_combinada -= 0.1
+    if prob_patrones < 0.4:
+        prob_combinada -= 0.05
+
+    # 🔹 Normalizar
+    prob_combinada = min(max(prob_combinada, 0), 1)
+    # -------- FIN BLOQUE MEJORADO --------
+
+    # --- Lógica inteligente para determinar duración ---
+    volatilidad = indicadores.get("bb_volatilidad", 0)
+    rsi = indicadores.get("rsi", 50)
+    macd = indicadores.get("macd_histogram", 0)
+
+    duracion_sugerida = 60
+    if confluencia_score >= 4 and abs(macd) > 0.1:
+        duracion_sugerida = 120
+    elif confluencia_score >= 2:
+        duracion_sugerida = 90
+    elif volatilidad < 0.0003 or 45 <= rsi <= 55:
+        duracion_sugerida = 30
+    elif rsi < 30 or rsi > 70:
+        duracion_sugerida = 30
+    elif patrones.get("engulfing", 0) == 1:
+        duracion_sugerida = 90
+
+    duracion_elegida = forzar_duracion_valida(duracion_sugerida)
+
+    decision = {
+        "asset": asset,
+        "direction": direction,
+        "duracion": duracion_elegida,
+        "features": features,
+        "probabilidad": prob_combinada,
+        "nivel_sr": nivel_sr,
+        "tipo_sr": tipo_sr,
+        "esperar_nivel": bool(nivel_sr),
+        "precio_objetivo": nivel_sr if nivel_sr else 0
+    }
+
+    if prob_combinada < PROB_MIN:
+        decision["esperar_nivel"] = False
+        decision["direction"] = None
+
+    # --------- INICIO APRENDIZAJE ADAPTATIVO ---------
+    señal_adaptativa = {
+        "rsi": round(indicadores.get("rsi", 50), -1),
+        "macd": round(indicadores.get("macd_histogram", 0), 1),
+        "tendencia": tipo_mercado,
+        "patron": patrones.get("engulfing", 0),
+        "patron_bear": patrones.get("engulfing_bear", 0) if "engulfing_bear" in patrones else 0,
+        "doji": patrones.get("doji", 0)
+    }
+    score_actual = score_señal(señal_adaptativa)
+    score_similar = señales_similares(señal_adaptativa)
+
+    if score_actual <= -0.5 and score_similar <= -0.5:
+        logging.info("⚠️ Señal penalizada por pérdidas recientes o contexto similar. No operar.")
+        decision["direction"] = None
+        decision["esperar_nivel"] = False
+        decision["razon_adaptativa"] = "Penalizada por memoria de pérdidas"
+    # --------- FIN APRENDIZAJE ADAPTATIVO ---------
+
+    return decision
+
+
+
+def calcular_probabilidad_patrones(patrones, sentimiento, indicadores):
+    prob = 0.5
+    rsi = indicadores.get("rsi")
+    macd = indicadores.get("macd_histogram")
+
+    # 🔒 Sanitizar valores
+    rsi = rsi if isinstance(rsi, (int, float)) else 50
+    macd = macd if isinstance(macd, (int, float)) else 0
+
+    if patrones.get("engulfing") == 1 and sentimiento.get("buy", 50) > 55:
+        prob += 0.3
+    if patrones.get("doji") == 1:
+        prob -= 0.1
+    if rsi > 70:
+        prob -= 0.1
+    elif rsi < 30:
+        prob += 0.1
+    if macd > 0.1:
+        prob += 0.05
+    elif macd < -0.1:
+        prob -= 0.05
+    if 45 <= rsi <= 55 and abs(macd) < 0.05:
+        prob -= 0.15
+
+    return min(max(prob, 0), 1)
+
+
+def decidir_direccion(sentimiento, patrones, indicadores, tipo_mercado):
+    rsi = indicadores.get("rsi")
+    macd = indicadores.get("macd_histogram")
+
+    # 🔒 Sanitizar valores
+    rsi = rsi if isinstance(rsi, (int, float)) else 50
+    macd = macd if isinstance(macd, (int, float)) else 0
+
+    if tipo_mercado == "tendencia":
+        if rsi > 60 and macd > 0:
+            return "call"
+        elif rsi < 40 and macd < 0:
+            return "put"
+        elif patrones.get("engulfing") == 1:
+            return "call" if sentimiento.get("buy", 50) > 50 else "put"
+    elif tipo_mercado == "rango":
+        if rsi > 70:
+            return "put"
+        elif rsi < 30:
+            return "call"
+        elif patrones.get("doji") == 1 and 45 <= rsi <= 55:
+            return "call" if sentimiento.get("buy", 50) > 50 else "put"
+
+    buy = sentimiento.get("buy", 50)
+    sell = sentimiento.get("sell", 50)
+    if abs(buy - sell) < 5:
+        return None
+    return "call" if buy > sell else "put"
+
+
+async def evaluar_confluencia_1_a_5_min(client, asset):
+    score = 0
+    timeframes = [60, 120, 180, 240, 300]
+
+    try:
+        candles = await client.get_candles(asset=asset, period=60, end_from_time=int(time.time()), offset=2)
+        precio = candles[-1]["close"]
+
+        for tf in timeframes:
+            try:
+                rsi = await client.calculate_indicator(asset=asset, indicator="RSI", params={"period": 14}, timeframe=tf)
+                ema = await client.calculate_indicator(asset=asset, indicator="EMA", params={"period": 20}, timeframe=tf)
+                rsi_val = rsi["current"] if rsi and "current" in rsi and rsi["current"] is not None else 50
+                ema_val = ema["current"] if ema and "current" in ema and ema["current"] is not None else 0
+
+                if isinstance(rsi_val, (int, float)) and isinstance(ema_val, (int, float)):
+                    if rsi_val > 50 and precio > ema_val:
+                        score += 1
+                    elif rsi_val < 50 and precio < ema_val:
+                        score -= 1
+            except Exception as tf_error:
+                logging.warning(f"⚠️ Error en indicador timeframe {tf}: {tf_error}")
+    except Exception as e:
+        logging.error(f"❌ Error en evaluar_confluencia_1_a_5_min: {e}")
+    return score
+
+def detectar_regimen_mercado(df, umbral_tendencia=0.002):
+    if len(df) < 25:
+        return "desconocido"
+    df = df.copy()
+    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+    pendiente = df["ema20"].iloc[-1] - df["ema20"].iloc[-5]
+    variacion = abs(pendiente) / df["ema20"].iloc[-5]
+    return "tendencia" if variacion > umbral_tendencia else "rango"
+
+def detectar_fluctuacion_extrema_y_reversion(df):
+    if len(df) < 3:
+        return False
+
+    penultima = df.iloc[-3]
+    ultima = df.iloc[-2]
+    actual = df.iloc[-1]
+
+    cuerpo_ultima = abs(ultima["close"] - ultima["open"])
+    rango_ultima = ultima["high"] - ultima["low"]
+
+    cuerpo_actual = abs(actual["close"] - actual["open"])
+    rango_actual = actual["high"] - actual["low"]
+
+    if cuerpo_ultima > 0.7 * rango_ultima and cuerpo_actual < 0.3 * rango_actual:
+        if ultima["close"] > ultima["open"] and actual["close"] >= actual["open"]:
+            return "call"
+        elif ultima["close"] < ultima["open"] and actual["close"] <= actual["open"]:
+            return "put"
+    return False
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+CORE/INPUT_FLOW.PY
+
+import logging
+
+async def solicitar_parametros_usuario(client):
+    """
+    Solicita al usuario el activo a operar y los parámetros de gestión de riesgo.
+    """
+    while True:
+        asset = input("💹 Ingresa el par de divisas a operar (ej. EURUSD): ").strip().upper()
+        try:
+            asset_name, asset_data = await client.get_available_asset(asset, force_open=True)
+            if not asset_data or len(asset_data) < 3 or not asset_data[2]:
+                logging.warning(f"🚫 El activo {asset_name} está cerrado o información incompleta.")
+                if input("🔁 ¿Quieres probar con otro activo? (s/n): ").strip().lower() != "s":
+                    return None
+                continue
+            print(f"✅ Activo {asset_name} está abierto.")
+            break
+        except Exception as e:
+            logging.error(f"❌ Error al verificar activo ({asset}): {e}")
+            return None
+
+    while True:
+        try:
+            # --- INICIO DE LA MODIFICACIÓN ---
+
+            # 1. Se pide el monto MÁXIMO a arriesgar
+            monto_maximo = 0
+            while monto_maximo <= 0:
+                try:
+                    monto_maximo_str = input("💵 Ingresa el monto MÁXIMO a arriesgar por operación (ej: 10): ").strip()
+                    monto_maximo = float(monto_maximo_str.replace(",", "."))
+                    if monto_maximo <= 0:
+                        logging.error("⚠️ El monto máximo debe ser un número positivo.")
+                except ValueError:
+                    logging.error("⚠️ Entrada inválida. Por favor, ingresa solo un número.")
+            
+            # 2. Se piden los demás parámetros como antes
+            stop_loss = float(input("🔻 Stop Loss (% saldo inicial): ").replace(",", "."))
+            stop_win = float(input("🟢 Stop Win (% saldo inicial): ").replace(",", "."))
+
+            # --- FIN DE LA MODIFICACIÓN ---
+
+            # Validación de rangos
+            if not (0 < stop_loss <= 100) or not (0 < stop_win <= 100):
+                logging.error("⚠️ Stop Loss y Stop Win deben ser mayores a 0% y menores o iguales a 100%.")
+                continue
+            
+            # Ya no se necesita la validación de 'monto > 0' porque se hace en su propio bucle.
+
+            break
+        except ValueError:
+            logging.error("Introduce valores numéricos válidos para Stop Loss y Stop Win.")
+
+    return {
+        "asset": asset_name,
+        "stop_loss": stop_loss,
+        "stop_win": stop_win,
+        # 3. Se devuelve 'monto_maximo' en lugar de 'monto'
+        "monto_maximo": monto_maximo
+    }
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+CORE/BOT.PY
+
+import configparser
+import asyncio
+import logging
+import os
+from quotexapi.stable_api import Quotex
+from core.account_manager import seleccionar_cuenta, mostrar_perfil
+from core.input_flow import solicitar_parametros_usuario
+from core.strategy import analizar_mercado_y_decidir
+from core.trade_executor import ejecutar_con_autoaprendizaje
+
+class QuotexAIBot:
+    def __init__(self, modo=None):
+        self.config = configparser.ConfigParser()
+        script_dir = os.path.abspath(os.path.dirname(__file__))
+        config_path = os.path.abspath(os.path.join(script_dir, "..", "config.ini"))
+
+        if not os.path.isfile(config_path):
+            raise FileNotFoundError(f"❌ config.ini no encontrado en: {config_path}")
+
+        self.config.read(config_path)
+
+        if not self.config.has_section("cuenta") or not self.config.has_section("parametros"):
+            raise Exception("❌ config.ini no contiene secciones [cuenta] y/o [parametros]")
+
+        self.email = self.config["cuenta"]["email"]
+        self.password = self.config["cuenta"]["password"]
+        self.prob_min = float(self.config["parametros"]["probabilidad_minima"])
+        self.duracion_maxima = int(self.config["parametros"]["duracion_maxima"])
+        self.modo = modo
+
+        self.client = None
+        self.asset_config = None
+        self.saldo_inicial = 0
+        self.stop_loss_abs = 0
+        self.stop_win_abs = 0
+
+        # --- INICIO: NUEVOS ATRIBUTOS DE GESTIÓN DE CAPITAL ---
+        # Estos atributos rastrearán el rendimiento para ajustar el riesgo.
+        self.racha_ganadora = 0
+        self.racha_perdedora = 0
+        self.monto_maximo_operacion = 1  # Se actualizará con el valor del usuario.
+        # --- FIN: NUEVOS ATRIBUTOS DE GESTIÓN DE CAPITAL ---
+
+    # --- INICIO: NUEVA FUNCIÓN PARA CALCULAR EL MONTO DINÁMICO ---
+    def _calcular_monto_dinamico(self, probabilidad: float) -> float:
+        """
+        Calcula el monto de la operación basado en la probabilidad, rachas y gestión de riesgo.
+        """
+        # 1. Empezamos con una base segura (ej. 50% del máximo permitido)
+        monto = self.monto_maximo_operacion * 0.5
+
+        # 2. Ajuste por probabilidad (más confianza = más riesgo)
+        if probabilidad > 0.75:  # Señal muy fuerte
+            monto *= 1.2
+        elif probabilidad < 0.6:  # Señal débil
+            monto *= 0.8
+        
+        # 3. Ajuste por rachas (lógica de Kelly simplificada)
+        if self.racha_ganadora >= 2:
+            # Si vamos ganando, arriesgamos un poco más (con un límite para no exagerar)
+            monto *= (1 + 0.1 * min(self.racha_ganadora, 3)) 
+            logging.info(f"📈 Racha de {self.racha_ganadora} victorias. Aumentando riesgo.")
+        elif self.racha_perdedora >= 2:
+            # Si vamos perdiendo, reducimos drásticamente para proteger capital
+            monto *= (1 - 0.2 * min(self.racha_perdedora, 3))
+            logging.info(f"📉 Racha de {self.racha_perdedora} pérdidas. Reduciendo riesgo.")
+
+        # 4. Validar límites (asegurar que no sea mayor al máximo ni menor al mínimo de $1)
+        monto_final = max(1.0, min(self.monto_maximo_operacion, monto))
+        
+        return round(monto_final, 2)
+    # --- FIN: NUEVA FUNCIÓN ---
+
+    async def start(self, modo_operacion="local", parametros_externos=None):
+        if parametros_externos:
+            if "correo" in parametros_externos:
+                self.email = parametros_externos["correo"]
+            if "contrasena" in parametros_externos:
+                self.password = parametros_externos["contrasena"]
+        
+        self.client = Quotex(email=self.email, password=self.password, lang="es")
+
+        intentos = 0
+        max_reintentos = 20
+        delay = 5
+
+        while intentos < max_reintentos:
+            try:
+                conectado, msg = await self.client.connect()
+                if not conectado:
+                    raise ConnectionError(msg)
+
+                self.client.change_account(self.modo)
+                seleccionar_cuenta(self.client, self.modo)
+                logging.info(f"✅ Cuenta seleccionada tras conectar: {self.modo}")
+
+                logging.info("✅ Conexión establecida con Quotex.")
+                await mostrar_perfil(self.client)
+
+                self.asset_config = await solicitar_parametros_usuario(self.client)
+                if self.asset_config is None:
+                    return
+
+                self.saldo_inicial = await self.client.get_balance()
+                
+                # --- INICIO DE MODIFICACIÓN EN START ---
+                # Guardamos el monto máximo que el usuario definió.
+                self.monto_maximo_operacion = self.asset_config["monto_maximo"]
+                stop_loss_pct = self.asset_config["stop_loss"]
+                stop_win_pct = self.asset_config["stop_win"]
+                # La variable 'monto_operacion' ya no es necesaria aquí.
+                # --- FIN DE MODIFICACIÓN EN START ---
+
+                self.stop_loss_abs = self.saldo_inicial * (stop_loss_pct / 100)
+                self.stop_win_abs = self.saldo_inicial * (stop_win_pct / 100)
+
+                logging.info(f"🎯 Asset: {self.asset_config['asset']} cargado correctamente.")
+                logging.info(f"💰 Gestión de capital activada. Monto máximo por operación: ${self.monto_maximo_operacion}")
+                logging.info(f"💰 Saldo inicial {self.modo}: {self.saldo_inicial:.2f} | StopWin: +{self.stop_win_abs:.2f} | StopLoss: -{self.stop_loss_abs:.2f}")
+
+                while True:
+                    try:
+                        saldo_actual = await self.client.get_balance()
+                        ganancia = saldo_actual - self.saldo_inicial
+
+                        if ganancia >= self.stop_win_abs:
+                            logging.info(f"🎉 Stop WIN alcanzado (+${ganancia:.2f}). Bot detenido.")
+                            break
+                        elif ganancia <= -self.stop_loss_abs:
+                            logging.warning(f"🚨 Stop LOSS alcanzado (-${abs(ganancia):.2f}). Bot detenido.")
+                            break
+
+                        if saldo_actual is None or saldo_actual <= 1:
+                            logging.warning(f"🚫 Saldo insuficiente (${saldo_actual}). El bot se detiene.")
+                            break
+
+                        # --- INICIO: MODIFICACIÓN CLAVE DEL FLUJO DE DECISIÓN ---
+                        # 1. Analizamos el mercado SIN un monto fijo predefinido.
+                        decision_previa = await analizar_mercado_y_decidir(
+                            self.client,
+                            self.asset_config["asset"]
+                        )
+
+                        if decision_previa["direction"] is None:
+                            if not hasattr(self, "contador_indecision"):
+                                self.contador_indecision = 0
+                            self.contador_indecision += 1
+                            if self.contador_indecision % 5 == 0:
+                                logging.info("🚫 Dirección indefinida (mercado indeciso). Esperando mejor oportunidad...")
+                            await asyncio.sleep(5)
+                            continue
+                        else:
+                            self.contador_indecision = 0
+
+                        # 2. Con la probabilidad obtenida, calculamos el monto IDEAL para esta operación.
+                        monto_dinamico = self._calcular_monto_dinamico(decision_previa["probabilidad"])
+
+                        # 3. Creamos el diccionario final de la decisión con el monto ya calculado.
+                        decision = {**decision_previa, "monto": monto_dinamico}
+                        
+                        logging.info(f"📈 Dirección: {decision['direction']} | Duración: {decision['duracion']}s | Monto: ${decision['monto']} | Prob: {decision['probabilidad']*100:.2f}%")
+                        # --- FIN: MODIFICACIÓN CLAVE ---
+
+                        if decision["probabilidad"] >= self.prob_min:
+                            if modo_operacion == "manual_observador":
+                                logging.info("📌 [Modo Observador] Señal generada, no se ejecuta operación automáticamente.")
+                            else:
+                                # 4. Pasamos el bot completo ('self') para que el ejecutor pueda actualizar las rachas.
+                                await ejecutar_con_autoaprendizaje(self, decision, modo_operacion=modo_operacion)
+                        else:
+                            logging.info(f"⏳ Probabilidad {decision['probabilidad']*100:.1f}% insuficiente. Esperando...")
+                        
+                        await asyncio.sleep(5)  # Pausa entre ciclos de decisión
+
+                    except Exception as e:
+                        logging.error(f"⚠️ Error en el bucle de ejecución: {e}", exc_info=True)
+                        await asyncio.sleep(10)
+                
+                # Si sale del bucle (stop loss/win), detenemos la conexión
+                break 
+
+            except Exception as e:
+                logging.error(f"🔌 Error en la conexión o configuración inicial: {e}", exc_info=True)
+                intentos += 1
+                if intentos < max_reintentos:
+                    logging.info(f"🔄 Reintentando conexión en {delay} segundos... (Intento {intentos}/{max_reintentos})")
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 60)
+                else:
+                    logging.error("❌ No se pudo establecer la conexión después de varios intentos. Bot detenido.")
+                    break
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+CORE/ADAPTIVE_MEMORY.PY
+
+import pickle
+import os
+
+MEMORY_FILE = "data/memoria_señales.pkl"
+
+def cargar_memoria():
+    if os.path.exists(MEMORY_FILE):
+        with open(MEMORY_FILE, "rb") as f:
+            return pickle.load(f)
+    return {}
+
+def guardar_memoria(memoria):
+    with open(MEMORY_FILE, "wb") as f:
+        pickle.dump(memoria, f)
+
+def actualizar_memoria(señal, resultado):
+    memoria = cargar_memoria()
+    key = str(señal)
+    if key not in memoria:
+        memoria[key] = {"wins": 0, "losses": 0}
+    if resultado == 1:
+        memoria[key]["wins"] += 1
+    elif resultado == 0:
+        memoria[key]["losses"] += 1
+    guardar_memoria(memoria)
+
+def score_señal(señal):
+    memoria = cargar_memoria()
+    key = str(señal)
+    if key not in memoria:
+        return 0
+    data = memoria[key]
+    total = data["wins"] + data["losses"]
+    if total == 0:
+        return 0
+    return (data["wins"] - data["losses"]) / total
+
+def señales_similares(señal):
+    memoria = cargar_memoria()
+    total_score = 0
+    count = 0
+    for k in memoria.keys():
+        match = 0
+        for key in señal:
+            if str(señal[key]) == str(eval(k).get(key, "")):
+                match += 1
+        if match >= len(señal)-1:
+            data = memoria[k]
+            wins, losses = data.get("wins",0), data.get("losses",0)
+            if wins+losses > 0:
+                total_score += (wins - losses) / (wins + losses)
+                count += 1
+    if count == 0:
+        return 0
+    return total_score / count
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+CORE/ACCOUNT_MANAGER.PY
+
+import logging
+
+def seleccionar_cuenta(client, modo):
+    modo = modo.strip().upper()
+    if modo == "REAL":
+        client.set_account_mode("REAL")
+        logging.info("🔐 Modo REAL seleccionado.")
+    else:
+        client.set_account_mode("PRACTICE")
+        logging.info("🧪 Modo DEMO seleccionado.")
+
+async def mostrar_perfil(client):
+    perfil = await client.get_profile()
+    logging.info(f"👤 Usuario: {perfil.nick_name} | País: {perfil.country_name} | Zona: {perfil.offset}")
+    logging.info(f"💰 DEMO: ${perfil.demo_balance} | REAL: ${perfil.live_balance}")
+    
+    
+---------------------------------------------------------------------------------------------------------------------------
+    
+TELEGRAM_BRIDGE/ADMIN_SENDER_GUI.PY
+
+import os
+import configparser
+import asyncio
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog
+
+from telethon import TelegramClient, events, errors
+
+# --- CONFIG TELEGRAM ADMIN ---
+api_id = 28154453
+api_hash = 'ed76bb02a01518d276c6310eaa6aab2f'
+session = 'admin_sender_gui'
+
+BG = "#181818"
+FG = "#f1f1f1"
+ACCENT = "#232323"
+BTN = "#333"
+FONT = ("Segoe UI", 11)
+
+USUARIOS_PATH = os.path.join(os.path.dirname(__file__), "usuarios.ini")
+
+def obtener_usuarios():
+    users_cfg = configparser.ConfigParser()
+    if os.path.exists(USUARIOS_PATH):
+        users_cfg.read(USUARIOS_PATH)
+    return users_cfg
+
+def guardar_usuarios(cfg):
+    with open(USUARIOS_PATH, "w") as f:
+        cfg.write(f)
+
+def themed_showinfo(title, message, parent):
+    top = tk.Toplevel(parent)
+    top.title(title)
+    top.configure(bg=BG)
+    top.grab_set()
+    top.geometry("450x170")
+    tk.Label(top, text=title, bg=BG, fg="#7cd182", font=(FONT[0], 13, "bold")).pack(pady=(15,5))
+    tk.Message(top, text=message, bg=BG, fg=FG, font=FONT, width=420).pack(pady=5, padx=10)
+    tk.Button(top, text="Cerrar", font=FONT, bg=BTN, fg=FG, relief="flat", command=top.destroy).pack(pady=10)
+    top.wait_window(top)
+
+def themed_showerror(title, message, parent):
+    top = tk.Toplevel(parent)
+    top.title(title)
+    top.configure(bg=BG)
+    top.grab_set()
+    top.geometry("450x170")
+    tk.Label(top, text=title, bg=BG, fg="#d17272", font=(FONT[0], 13, "bold")).pack(pady=(15,5))
+    tk.Message(top, text=message, bg=BG, fg=FG, font=FONT, width=420).pack(pady=5, padx=10)
+    tk.Button(top, text="Cerrar", font=FONT, bg=BTN, fg=FG, relief="flat", command=top.destroy).pack(pady=10)
+    top.wait_window(top)
+
+def themed_askstring(title, prompt, parent, show=None):
+    top = tk.Toplevel(parent)
+    top.title(title)
+    top.configure(bg=BG)
+    top.grab_set()
+    top.geometry("380x110")
+    tk.Label(top, text=prompt, bg=BG, fg=FG, font=FONT, anchor="w").pack(pady=(18,4), padx=14, anchor="w")
+    entry = tk.Entry(top, bg=ACCENT, fg=FG, font=FONT, insertbackground=FG, show=show, width=34, relief="flat")
+    entry.pack(pady=4, padx=14)
+    entry.focus_set()
+    val = {}
+    def ok():
+        val["value"] = entry.get()
+        top.destroy()
+    tk.Button(top, text="Aceptar", font=FONT, bg=BTN, fg=FG, relief="flat", command=ok).pack(pady=9)
+    top.bind('<Return>', lambda e: ok())
+    parent.wait_window(top)
+    return val.get("value", None)
+
+class AdminPanel(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Admin - Gestión de Usuarios")
+        self.configure(bg=BG)
+        self.geometry("520x360")
+        self.minsize(520, 340)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        # Tema oscuro
+        style = ttk.Style()
+        style.theme_use('clam')
+        style.configure("TLabel", background=BG, foreground=FG, font=FONT)
+        style.configure("TButton", background=BTN, foreground=FG, font=FONT)
+        style.configure("TCombobox", fieldbackground=ACCENT, background=BG, foreground=FG, font=FONT)
+        style.map('TCombobox', fieldbackground=[('readonly', ACCENT)], background=[('readonly', BG)], foreground=[('readonly', FG)])
+
+        self.users_cfg = obtener_usuarios()
+        self.usuarios = self.users_cfg.sections()
+
+        self.client = None  # Telegram client
+        self.loop = asyncio.new_event_loop()
+        self._telethon_thread = threading.Thread(target=self.run_telethon_auth, daemon=True)
+        self._telethon_thread.start()
+        self.telegram_logged_in = threading.Event() # To wait for login
+
+        self.build_gui()
+        self.refrescar_usuarios()
+
+    def build_gui(self):
+        tk.Label(self, text="Usuario:", bg=BG, fg=FG, font=FONT).grid(row=0, column=0, padx=7, pady=7, sticky="w")
+        self.usuario_cb = ttk.Combobox(self, values=self.usuarios, state="readonly", font=FONT, width=21)
+        self.usuario_cb.grid(row=0, column=1, padx=5, pady=7, sticky="w")
+        self.usuario_cb.bind("<<ComboboxSelected>>", self.mostrar_info_usuario)
+        tk.Button(self, text="Refrescar", bg=BTN, fg=FG, font=FONT, command=self.refrescar_usuarios, relief="flat", width=10).grid(row=0, column=2, padx=5, pady=7)
+        tk.Button(self, text="Agregar usuario", bg=BTN, fg=FG, font=FONT, command=self.agregar_usuario, relief="flat", width=15).grid(row=1, column=0, pady=3)
+        tk.Button(self, text="Editar usuario", bg=BTN, fg=FG, font=FONT, command=self.editar_usuario, relief="flat", width=15).grid(row=1, column=1, pady=3)
+        tk.Button(self, text="Borrar usuario", bg=BTN, fg=FG, font=FONT, command=self.borrar_usuario, relief="flat", width=15).grid(row=1, column=2, pady=3)
+        tk.Button(self, text="Pegar chat_id", bg=BTN, fg=FG, font=FONT, command=self.pegar_chat_id, relief="flat", width=15).grid(row=2, column=0, pady=3)
+        tk.Button(self, text="Cerrar", bg="#8e2121", fg="#f7e6e6", font=FONT, command=self.on_close, relief="flat", width=15).grid(row=2, column=2, pady=3)
+        self.info_txt = tk.Text(self, height=7, width=55, bg=ACCENT, fg=FG, insertbackground=FG, font=FONT, relief="flat")
+        self.info_txt.grid(row=4, column=0, columnspan=3, padx=10, pady=15)
+        self.info_txt.config(state="disabled")
+
+    def refrescar_usuarios(self):
+        self.users_cfg = obtener_usuarios()
+        self.usuarios = self.users_cfg.sections()
+        self.usuario_cb["values"] = self.usuarios
+        if self.usuarios:
+            self.usuario_cb.current(0)
+        self.mostrar_info_usuario()
+
+    def mostrar_info_usuario(self, event=None):
+        nombre = self.usuario_cb.get()
+        self.info_txt.config(state="normal")
+        self.info_txt.delete(1.0, tk.END)
+        if nombre:
+            datos = self.users_cfg[nombre]
+            for k, v in datos.items():
+                self.info_txt.insert(tk.END, f"{k}: {v}\n")
+        self.info_txt.config(state="disabled")
+
+    def agregar_usuario(self):
+        nombre = simpledialog.askstring("Nombre del usuario", "Usuario (sin espacios):", parent=self)
+        if not nombre:
+            return
+        if ' ' in nombre or not nombre.isalnum():
+            themed_showerror("Error", "Usuario inválido. Usa solo letras o números, sin espacios.", self)
+            return
+        correo = simpledialog.askstring("Correo", "Correo:", parent=self)
+        contrasena = simpledialog.askstring("Contraseña", "Contraseña:", parent=self, show="*")
+        chat_id = simpledialog.askstring("chat_id (opcional)", "Pega aquí el chat_id (o deja vacío):", parent=self)
+        activo = simpledialog.askstring("Activo", "¿Activo? (yes/no):", parent=self, initialvalue="yes")
+        self.users_cfg[nombre] = {
+            "correo": correo or "",
+            "contrasena": contrasena or "",
+            "chat_id": chat_id or "",
+            "activo": activo or "yes"
+        }
+        guardar_usuarios(self.users_cfg)
+        self.refrescar_usuarios()
+        themed_showinfo("Listo", f"Usuario {nombre} agregado.", self)
+
+    def editar_usuario(self):
+        nombre = self.usuario_cb.get()
+        if not nombre:
+            return
+        datos = self.users_cfg[nombre]
+        correo = simpledialog.askstring("Correo", "Correo:", parent=self, initialvalue=datos.get("correo", ""))
+        contrasena = simpledialog.askstring("Contraseña", "Contraseña:", parent=self, show="*", initialvalue=datos.get("contrasena", ""))
+        chat_id = simpledialog.askstring("chat_id", "chat_id:", parent=self, initialvalue=datos.get("chat_id", ""))
+        activo = simpledialog.askstring("Activo", "¿Activo? (yes/no):", parent=self, initialvalue=datos.get("activo", "yes"))
+        self.users_cfg[nombre] = {
+            "correo": correo or "",
+            "contrasena": contrasena or "",
+            "chat_id": chat_id or "",
+            "activo": activo or "yes"
+        }
+        guardar_usuarios(self.users_cfg)
+        themed_showinfo("Editado", f"Usuario {nombre} editado.", self)
+        self.refrescar_usuarios()
+
+    def borrar_usuario(self):
+        nombre = self.usuario_cb.get()
+        if not nombre:
+            return
+        if messagebox.askyesno("Borrar", f"¿Borrar usuario {nombre}?", parent=self):
+            self.users_cfg.remove_section(nombre)
+            guardar_usuarios(self.users_cfg)
+            self.refrescar_usuarios()
+            themed_showinfo("Borrado", f"Usuario {nombre} borrado.", self)
+
+    def pegar_chat_id(self):
+        nombre = self.usuario_cb.get()
+        if not nombre:
+            return
+        chat_id = simpledialog.askstring("chat_id", "Pega el chat_id del usuario (te lo debe enviar por Telegram):", parent=self)
+        if chat_id:
+            self.users_cfg[nombre]["chat_id"] = chat_id
+            guardar_usuarios(self.users_cfg)
+            self.refrescar_usuarios()
+            themed_showinfo("Listo", f"chat_id pegado para {nombre}.", self)
+
+    def run_telethon_auth(self):
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_until_complete(self.telethon_autorizador_main())
+
+    async def telethon_autorizador_main(self):
+        self.client = TelegramClient(session, api_id, api_hash, loop=self.loop)
+        await self.client.connect()
+        # --- Login: solo si es necesario
+        if not await self.client.is_user_authorized():
+            phone = None
+            while not phone:
+                phone = themed_askstring("Número de teléfono", "Introduce tu número de Telegram (ej: +521234567890):", self)
+                if phone is None:
+                    themed_showerror("Inicio requerido", "Debes iniciar sesión para usar el panel.", self)
+                    self.quit(); os._exit(0)
+                    return
+            try:
+                await self.client.send_code_request(phone)
+                code = None
+                while not code:
+                    code = themed_askstring("Código recibido", "Introduce el código que te llegó por Telegram:", self)
+                    if code is None:
+                        themed_showerror("Inicio requerido", "Debes ingresar el código.", self)
+                        self.quit(); os._exit(0)
+                        return
+                try:
+                    await self.client.sign_in(phone, code)
+                except errors.SessionPasswordNeededError:
+                    password = None
+                    while not password:
+                        password = themed_askstring("Contraseña 2FA", "Introduce tu contraseña de Telegram:", self, show='*')
+                        if password is None:
+                            themed_showerror("2FA requerido", "Debes ingresar tu contraseña de Telegram.", self)
+                            self.quit(); os._exit(0)
+                            return
+                    await self.client.sign_in(password=password)
+            except Exception as e:
+                themed_showerror("Error de inicio de sesión", str(e), self)
+                self.quit(); os._exit(0)
+                return
+        # --- Handler de autorización
+        @self.client.on(events.NewMessage)
+        async def handler(event):
+            txt = event.text.strip()
+            if txt.lower().startswith("/acceso "):
+                correo = txt.split(" ", 1)[1].strip().lower()
+                cfg = obtener_usuarios()
+                autorizado = False
+                for nombre in cfg.sections():
+                    if cfg[nombre].get("correo", "").replace(" ", "").lower() == correo:
+                        autorizado = cfg[nombre].get("activo", "yes").lower() == "yes"
+                        break
+                respuesta = f"ACCESO_{correo}: {'YES' if autorizado else 'NO'}"
+                await event.reply(respuesta)
+        await self.client.run_until_disconnected()
+
+    def on_close(self):
+        self.destroy()
+        os._exit(0)
+
+if __name__ == "__main__":
+    app = AdminPanel()
+    app.mainloop()
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+TELEGRAM_BRIDGE/BRIDGE_CONGIG.INI
+
+[telegram]
+sender_token = 7452060863:AAFYz1P0JI-q2c79ji6KmqSfTODMJPSl6KE
+receiver_token = 7452060863:AAFYz1P0JI-q2c79ji6KmqSfTODMJPSl6KE
+admin_user_id = 6286426875         
+master_chat_id = 6286426875       
+
+TELEGRAM_BRIDGE/ENVIAR_SEÑAL.PY
+
+import configparser
+import requests
+import os
+
+def enviar_senal_todos(asset, direction, monto, duracion):
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    usuarios_cfg = configparser.ConfigParser()
+    usuarios_cfg.read(os.path.join(base_dir, "usuarios.ini"))
+
+    bridge_cfg = configparser.ConfigParser()
+    bridge_cfg.read(os.path.join(base_dir, "bridge_config.ini"))
+    TOKEN = bridge_cfg["telegram"]["sender_token"]
+
+    mensaje = f"{asset}|{direction}|{monto}|{duracion}"
+    for usuario in usuarios_cfg.sections():
+        print("Procesando usuario:", usuario)
+        print("Config usuario:", dict(usuarios_cfg[usuario]))
+        if usuarios_cfg[usuario].get("activo", "yes").lower() == "yes":
+            chat_id = usuarios_cfg[usuario].get("chat_id")
+            if chat_id:
+                print("Enviando a:", chat_id, "Mensaje:", mensaje)
+                url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+                data = {"chat_id": chat_id, "text": mensaje}
+                try:
+                    resp = requests.post(url, data=data, timeout=5)
+                    print(f"Status code: {resp.status_code}, Response: {resp.text}")
+                except Exception as e:
+                    print(f"Error enviando señal a {usuario} ({chat_id}): {e}")
+            else:
+                print("Usuario", usuario, "no tiene chat_id.")
+        else:
+            print("Usuario", usuario, "no está activo.")
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+TELEGRAM_BRIDGE/RECEIVER_GUI.PY
+
+import asyncio
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox, scrolledtext
+import os
+from telethon import TelegramClient, events
+from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneCodeExpiredError
+from quotexapi.stable_api import Quotex
+
+# --- DATOS TELEGRAM ---
+api_id = 28154453
+api_hash = 'ed76bb02a01518d276c6310eaa6aab2f'
+session = 'cliente_session'
+BOT_ADMIN = '@Lirickblack'
+
+BG = "#181818"
+FG = "#f1f1f1"
+ACCENT = "#232323"
+BTN = "#333"
+FONT = ("Segoe UI", 11)
+
+# ===== Helpers para modo de cuenta como en tu bot principal
+def seleccionar_cuenta(client, modo):
+    modo = modo.strip().upper()
+    if modo == "REAL":
+        client.change_account("REAL")
+    else:
+        client.change_account("PRACTICE")
+
+def themed_askstring(title, prompt, parent, show=None):
+    top = tk.Toplevel(parent)
+    top.title(title)
+    top.configure(bg=BG)
+    top.grab_set()
+    top.geometry("380x110")
+    tk.Label(top, text=prompt, bg=BG, fg=FG, font=FONT, anchor="w").pack(pady=(18,4), padx=14, anchor="w")
+    entry = tk.Entry(top, bg=ACCENT, fg=FG, font=FONT, insertbackground=FG, show=show, width=34, relief="flat")
+    entry.pack(pady=4, padx=14)
+    entry.focus_set()
+    val = {}
+    def ok():
+        val["value"] = entry.get()
+        top.destroy()
+    tk.Button(top, text="Aceptar", font=FONT, bg=BTN, fg=FG, relief="flat", command=ok).pack(pady=9)
+    top.bind('<Return>', lambda e: ok())
+    parent.wait_window(top)
+    return val.get("value", None)
+
+def themed_showinfo(title, message, parent):
+    top = tk.Toplevel(parent)
+    top.title(title)
+    top.configure(bg=BG)
+    top.grab_set()
+    top.geometry("450x170")
+    tk.Label(top, text=title, bg=BG, fg="#7cd182", font=(FONT[0], 13, "bold")).pack(pady=(15,5))
+    tk.Message(top, text=message, bg=BG, fg=FG, font=FONT, width=420).pack(pady=5, padx=10)
+    tk.Button(top, text="Cerrar", font=FONT, bg=BTN, fg=FG, relief="flat", command=top.destroy).pack(pady=10)
+    top.wait_window(top)
+
+def themed_showerror(title, message, parent):
+    top = tk.Toplevel(parent)
+    top.title(title)
+    top.configure(bg=BG)
+    top.grab_set()
+    top.geometry("450x170")
+    tk.Label(top, text=title, bg=BG, fg="#d17272", font=(FONT[0], 13, "bold")).pack(pady=(15,5))
+    tk.Message(top, text=message, bg=BG, fg=FG, font=FONT, width=420).pack(pady=5, padx=10)
+    tk.Button(top, text="Cerrar", font=FONT, bg=BTN, fg=FG, relief="flat", command=top.destroy).pack(pady=10)
+    top.wait_window(top)
+
+class QuotexReceiverGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Quotex Signal Receiver")
+        self.root.configure(bg=BG)
+        self.status = tk.StringVar(value="Desconectado")
+        self.loop = asyncio.new_event_loop()
+        self.authorized = False
+        self.client = None
+        self.correo = None
+        self.contrasena = None
+        self.modo_cuenta = tk.StringVar(value="REAL")
+        self.monto = tk.StringVar(value="10")
+        self.receiver_thread = None
+        self.running_receiver = False
+        self.stop_event = threading.Event()
+        self.telegram_session_file = f"{session}.session"
+        self.main_frame = tk.Frame(self.root, bg=BG)
+        self.main_frame.pack(fill="both", expand=True, padx=18, pady=18)
+        self.build_login_screen()
+
+    def build_login_screen(self):
+        for w in self.main_frame.winfo_children():
+            w.destroy()
+        tk.Label(self.main_frame, text="Correo Quotex:", bg=BG, fg=FG, font=FONT).grid(row=0, column=0, sticky="w")
+        self.correo_entry = tk.Entry(self.main_frame, bg=ACCENT, fg=FG, insertbackground=FG, font=FONT, width=35, relief="flat")
+        self.correo_entry.grid(row=0, column=1, pady=7)
+        tk.Label(self.main_frame, text="Contraseña:", bg=BG, fg=FG, font=FONT).grid(row=1, column=0, sticky="w")
+        self.pass_entry = tk.Entry(self.main_frame, show="*", bg=ACCENT, fg=FG, insertbackground=FG, font=FONT, width=35, relief="flat")
+        self.pass_entry.grid(row=1, column=1, pady=7)
+        tk.Label(self.main_frame, text="Modo:", bg=BG, fg=FG, font=FONT).grid(row=2, column=0, sticky="w")
+        modo_cb = ttk.Combobox(self.main_frame, textvariable=self.modo_cuenta, values=["REAL", "DEMO"], state="readonly", font=FONT, width=13)
+        modo_cb.grid(row=2, column=1, sticky="w", pady=7)
+        tk.Label(self.main_frame, text="Monto por operación:", bg=BG, fg=FG, font=FONT).grid(row=3, column=0, sticky="w")
+        self.monto_entry = tk.Entry(self.main_frame, textvariable=self.monto, bg=ACCENT, fg=FG, font=FONT, width=14, relief="flat")
+        self.monto_entry.grid(row=3, column=1, pady=7, sticky="w")
+        btn_login = tk.Button(self.main_frame, text="Entrar", font=FONT, bg=BTN, fg=FG, command=self.set_credentials, relief="flat")
+        btn_login.grid(row=4, column=0, columnspan=2, pady=16)
+        self.main_frame.bind("<Return>", lambda e: self.set_credentials())
+
+    def set_credentials(self):
+        correo = self.correo_entry.get().strip()
+        contrasena = self.pass_entry.get().strip()
+        modo = self.modo_cuenta.get().strip().upper()
+        monto = self.monto.get().strip()
+        if not correo or not contrasena or not modo or not monto:
+            themed_showerror("Datos faltantes", "Debes ingresar todos los datos.", self.root)
+            return
+        try:
+            float(monto)
+        except Exception:
+            themed_showerror("Monto incorrecto", "Ingresa un monto válido (ej: 10)", self.root)
+            return
+        self.correo = correo
+        self.contrasena = contrasena
+        self.modo_cuenta.set(modo)
+        self.monto.set(monto)
+        self.build_main_interface()
+
+    def build_main_interface(self):
+        for w in self.main_frame.winfo_children():
+            w.destroy()
+        tk.Label(self.main_frame, text=f"Correo: {self.correo}", bg=BG, fg=FG, font=FONT).grid(row=0, column=0, sticky="w")
+        tk.Label(self.main_frame, text="Status:", bg=BG, fg=FG, font=FONT).grid(row=1, column=0, sticky="w")
+        self.status_lbl = tk.Label(self.main_frame, textvariable=self.status, bg=BG, fg="#c05a5a", font=FONT)
+        self.status_lbl.grid(row=1, column=1, sticky="w")
+        self.log = scrolledtext.ScrolledText(self.main_frame, height=16, width=70, font=FONT, bg=ACCENT, fg=FG, insertbackground=FG, relief="flat")
+        self.log.grid(row=2, column=0, columnspan=4, padx=5, pady=14)
+        self.log.config(state="disabled")
+        self.btn_autorizar = tk.Button(self.main_frame, text="Solicitar acceso", font=FONT, bg=BTN, fg=FG, command=self.thread_autorizar, width=15, relief="flat")
+        self.btn_autorizar.grid(row=3, column=0, pady=8)
+        self.btn_iniciar = tk.Button(self.main_frame, text="Iniciar recepción", font=FONT, bg=BTN, fg=FG, command=self.thread_iniciar_receiver, width=15, state="disabled", relief="flat")
+        self.btn_iniciar.grid(row=3, column=1, pady=8)
+        self.btn_detener = tk.Button(self.main_frame, text="Detener", font=FONT, bg=BTN, fg=FG, command=self.detener_receiver, width=13, relief="flat")
+        self.btn_detener.grid(row=3, column=2, pady=8)
+        self.btn_regresar = tk.Button(self.main_frame, text="Regresar", font=FONT, bg=BTN, fg=FG, command=self.regresar_login, width=13, relief="flat")
+        self.btn_regresar.grid(row=3, column=3, pady=8)
+        self.btn_chatid = tk.Button(self.main_frame, text="Obtener mi chat_id", font=FONT, bg=BTN, fg=FG, command=self.thread_obtener_chatid, width=17, relief="flat")
+        self.btn_chatid.grid(row=4, column=0, pady=8)
+        self.running_receiver = False
+        self.stop_event.clear()
+
+    def log_msg(self, msg):
+        self.log.config(state="normal")
+        self.log.insert(tk.END, msg + "\n")
+        self.log.see(tk.END)
+        self.log.config(state="disabled")
+
+    def thread_autorizar(self):
+        self.btn_autorizar.config(state="disabled")
+        t = threading.Thread(target=self.autorizar, daemon=True)
+        t.start()
+
+    def autorizar(self):
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_until_complete(self.pedir_autorizacion())
+
+    async def pedir_autorizacion(self):
+        phone = themed_askstring("Teléfono", "Introduce tu número de Telegram (ej: +521234567890):", self.root)
+        if not phone:
+            self.status.set("Teléfono requerido.")
+            self.btn_autorizar.config(state="normal")
+            return
+        self.client = TelegramClient(session, api_id, api_hash, loop=self.loop)
+        await self.client.connect()
+        if not await self.client.is_user_authorized():
+            try:
+                await self.client.send_code_request(phone)
+                code = themed_askstring("Código", "Introduce el código recibido en Telegram:", self.root)
+                if not code:
+                    self.status.set("Código requerido.")
+                    self.btn_autorizar.config(state="normal")
+                    return
+                try:
+                    await self.client.sign_in(phone, code)
+                except SessionPasswordNeededError:
+                    password = themed_askstring("Contraseña 2FA", "Introduce tu contraseña de Telegram:", self.root, show='*')
+                    if not password:
+                        self.status.set("Contraseña requerida.")
+                        self.btn_autorizar.config(state="normal")
+                        return
+                    await self.client.sign_in(password=password)
+            except (PhoneCodeInvalidError, PhoneCodeExpiredError):
+                themed_showerror("Error", "El código de Telegram es incorrecto o expiró.", self.root)
+                self.btn_autorizar.config(state="normal")
+                return
+        await self.client.send_message(BOT_ADMIN, f"/acceso {self.correo}")
+        self.status.set("Esperando autorización del admin...")
+        self.log_msg("[SEC] Solicitando autorización al admin...")
+        autorizado = False
+        for i in range(30):
+            async for msg in self.client.iter_messages(BOT_ADMIN, limit=5):
+                if f"ACCESO_{self.correo}" in msg.text:
+                    respuesta = msg.text.split(":")[1].strip().upper()
+                    self.log_msg(f"[SEC] Respuesta del admin: {respuesta}")
+                    autorizado = respuesta == "YES"
+                    break
+            if autorizado:
+                break
+            await asyncio.sleep(2)
+        if autorizado:
+            self.authorized = True
+            self.status.set("Autorizado. Listo para recibir señales.")
+            self.btn_iniciar.config(state="normal")
+            self.log_msg("✅ Usuario autorizado por el admin. Listo para recibir señales.")
+        else:
+            self.status.set("No autorizado.")
+            self.log_msg("⛔️ No autorizado. Solicita acceso al admin.")
+            self.btn_autorizar.config(state="normal")
+            await self.client.disconnect()
+
+    def thread_iniciar_receiver(self):
+        if self.running_receiver:
+            return
+        self.running_receiver = True
+        self.stop_event.clear()
+        self.btn_iniciar.config(state="disabled")
+        t = threading.Thread(target=self.iniciar_receiver, daemon=True)
+        t.start()
+
+    def iniciar_receiver(self):
+        try:
+            asyncio.set_event_loop(self.loop)
+            self.loop.run_until_complete(self.main_receiver())
+        except Exception as e:
+            self.log_msg(f"[Receiver] Error al iniciar: {e}")
+
+    async def main_receiver(self):
+        modo = self.modo_cuenta.get().strip().upper()
+        self.status.set(f"Modo: {modo} | Esperando señales...")
+        self.log_msg(f"✅ Usuario autorizado. Esperando señales en modo {modo}...")
+        @self.client.on(events.NewMessage)
+        async def handler(event):
+            if self.stop_event.is_set():
+                return
+            msg = event.text.strip()
+            if "|" in msg:
+                try:
+                    asset, direction, _monto, duracion = msg.split("|")
+                    self.log_msg(f"\n--- SEÑAL RECIBIDA ---\n{asset=} {direction=} {duracion=}\n[MONTO USUARIO] {self.monto.get()} | [MODO] {self.modo_cuenta.get()}")
+                    await self.operar_quotex(asset, direction, self.monto.get(), duracion)
+                except Exception as e:
+                    self.log_msg(f"[Receiver] Error procesando señal: {e}")
+            else:
+                self.log_msg(f"[Receiver] Mensaje recibido (ignorado): {msg}")
+        try:
+            await self.client.run_until_disconnected()
+        except Exception as e:
+            self.log_msg(f"[Receiver] Error: {e}")
+
+    async def operar_quotex(self, asset, direction, monto, duracion):
+        modo = self.modo_cuenta.get().strip().upper()
+        quotex = Quotex(
+            email=self.correo,
+            password=self.contrasena,
+            lang="es"
+        )
+        try:
+            ok, msg = await quotex.connect()
+            if not ok:
+                self.log_msg(f"[Quotex] ❌ Error de conexión: {msg}")
+                return
+            seleccionar_cuenta(quotex, modo)
+            self.log_msg(f"[Quotex] Modo {'REAL' if modo == 'REAL' else 'DEMO'} seleccionado.")
+            asset_name, asset_data = await quotex.get_available_asset(asset, force_open=True)
+            if asset_data and asset_data[2]:
+                status, buy_info = await quotex.buy(float(monto), asset_name, direction, int(duracion))
+                if status:
+                    self.log_msg(f"[Quotex] Operación enviada: {asset} {direction} {monto} {duracion}. Info: {buy_info}")
+                    op_id = buy_info.get("id")
+                    if op_id:
+                        for s in range(int(duracion), 0, -1):
+                            if self.stop_event.is_set():
+                                self.log_msg("[Quotex] Operación detenida por usuario antes de resultado.")
+                                return
+                            await asyncio.sleep(1)
+                        resultado = await quotex.check_win(op_id)
+                        res_txt = "✅ GANADA" if resultado else "❌ PERDIDA" if resultado is not None else "❓ DESCONOCIDO"
+                        self.log_msg(f"[Quotex] Resultado: {res_txt}")
+                else:
+                    self.log_msg(f"[Quotex] ❌ Error al comprar: {buy_info}")
+            else:
+                self.log_msg(f"[Quotex] ❌ El activo {asset} no está disponible.")
+        except Exception as e:
+            self.log_msg(f"[Quotex] Excepción: {e}")
+        finally:
+            await quotex.close()
+
+    def detener_receiver(self):
+        if not self.running_receiver:
+            return
+        self.running_receiver = False
+        self.stop_event.set()
+        self.status.set("Recepción detenida")
+        self.log_msg("[SEC] Recepción detenida por el usuario.")
+        if self.client and self.client.is_connected():
+            fut = asyncio.run_coroutine_threadsafe(self.client.disconnect(), self.loop)
+            try:
+                fut.result(timeout=7)
+            except Exception:
+                pass
+        self.btn_iniciar.config(state="normal")
+
+    def regresar_login(self):
+        self.detener_receiver()
+        self.correo = None
+        self.contrasena = None
+        self.authorized = False
+        self.client = None
+        self.monto.set("10")
+        self.modo_cuenta.set("REAL")
+        self.status.set("Desconectado")
+        if os.path.isfile(self.telegram_session_file):
+            try:
+                os.remove(self.telegram_session_file)
+            except Exception:
+                pass
+        self.build_login_screen()
+
+    def thread_obtener_chatid(self):
+        t = threading.Thread(target=self.obtener_chatid, daemon=True)
+        t.start()
+
+    def obtener_chatid(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        client = TelegramClient("get_chat_id_session", api_id, api_hash, loop=loop)
+        async def do_login():
+            await client.connect()
+            if not await client.is_user_authorized():
+                phone = themed_askstring("Teléfono", "Introduce tu número de Telegram (ej: +521234567890):", self.root)
+                if not phone:
+                    return
+                try:
+                    await client.send_code_request(phone)
+                    code = themed_askstring("Código", "Introduce el código que te llegó por Telegram:", self.root)
+                    if not code:
+                        return
+                    try:
+                        await client.sign_in(phone, code)
+                    except SessionPasswordNeededError:
+                        password = themed_askstring("Contraseña", "Esta cuenta tiene 2FA. Introduce la contraseña de Telegram:", self.root, show='*')
+                        if not password:
+                            return
+                        await client.sign_in(password=password)
+                except (PhoneCodeInvalidError, PhoneCodeExpiredError):
+                    themed_showerror("Error", "El código de Telegram es incorrecto o expiró.", self.root)
+                    return
+            me = await client.get_me()
+            info = f"Nombre: {me.first_name} {me.last_name or ''}\nUsername: @{me.username}\nID numérico (chat_id): {me.id}"
+            themed_showinfo("Tu información de Telegram", info, self.root)
+            await client.disconnect()
+        loop.run_until_complete(do_login())
+
+    def on_close(self):
+        try:
+            self.detener_receiver()
+            if os.path.isfile(self.telegram_session_file):
+                try:
+                    os.remove(self.telegram_session_file)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self.root.destroy()
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    style = ttk.Style()
+    style.theme_use('clam')
+    style.configure("TLabel", background=BG, foreground=FG)
+    style.configure("TButton", background=BTN, foreground=FG)
+    app = QuotexReceiverGUI(root)
+    root.protocol("WM_DELETE_WINDOW", app.on_close)
+    root.mainloop()
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+NN_REFUERZO.PY
+
+import os
+import logging
+import numpy as np
+
+try:
+    from sklearn.neural_network import MLPClassifier
+    import joblib
+    SKLEARN_OK = True
+except Exception as e:
+    MLPClassifier = None
+    joblib = None
+    SKLEARN_OK = False
+    logging.warning(f"[NN_REFUERZO] scikit-learn no disponible. Motivo: {e}")
+
+# Path donde se guarda/carga el modelo
+MODEL_PATH = os.path.join("models", "nn_refuerzo.joblib")
+
+_model = None
+_feature_names = None
+
+
+def cargar_modelo():
+    """Carga el modelo si existe."""
+    global _model, _feature_names
+    if not SKLEARN_OK:
+        return False
+    if not os.path.exists(MODEL_PATH):
+        return False
+    try:
+        data = joblib.load(MODEL_PATH)
+        _model = data["model"]
+        _feature_names = data["features"]
+        logging.info("[NN_REFUERZO] Modelo cargado correctamente.")
+        return True
+    except Exception as e:
+        logging.warning(f"[NN_REFUERZO] No se pudo cargar el modelo: {e}")
+        return False
+
+
+def guardar_modelo(model, features):
+    """Guarda un modelo entrenado."""
+    if not SKLEARN_OK:
+        return
+    try:
+        joblib.dump({"model": model, "features": features}, MODEL_PATH)
+        logging.info("[NN_REFUERZO] Modelo guardado en disco.")
+    except Exception as e:
+        logging.error(f"[NN_REFUERZO] Error al guardar modelo: {e}")
+
+
+def entrenar_modelo(features_list, resultados):
+    """
+    Entrena el modelo desde cero con una lista de features y resultados.
+    - features_list: [ {f1: v1, f2: v2, ...}, {...}, ... ]
+    - resultados: lista de 0/1
+    """
+    global _model, _feature_names
+    if not SKLEARN_OK or not features_list or not resultados:
+        return False
+
+    # Tomamos todas las keys de los features
+    _feature_names = list(features_list[0].keys())
+    X = np.array([[f.get(k, 0.0) for k in _feature_names] for f in features_list], dtype=np.float32)
+    y = np.array(resultados, dtype=int)
+
+    # Modelo MLP liviano
+    model = MLPClassifier(hidden_layer_sizes=(32,), max_iter=500, random_state=42)
+    model.fit(X, y)
+
+    _model = model
+    guardar_modelo(model, _feature_names)
+    return True
+
+
+def predecir(features: dict) -> float:
+    """Devuelve probabilidad [0-1] usando el modelo entrenado."""
+    if not SKLEARN_OK or _model is None or _feature_names is None:
+        return 0.5
+    try:
+        x = np.array([[features.get(k, 0.0) for k in _feature_names]], dtype=np.float32)
+        prob = _model.predict_proba(x)[0, 1]
+        return float(round(prob, 4))
+    except Exception as e:
+        logging.warning(f"[NN_REFUERZO] Error al predecir: {e}")
+        return 0.5
+
+
+# Carga automática al importar
+cargar_modelo()
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+PESOS_DINAMICOS.PY
+
+import os, json, time, logging
+import math
+import logging
+
+
+STATE_FILE = os.path.join("data", "pesos_state.json")
+os.makedirs("data", exist_ok=True)
+
+# Pesos iniciales (ML = 60%, patrones = 20%, estadística = 20%)
+_pesos = {"ml": 0.6, "patrones": 0.2, "stats": 0.2}
+_last_update = 0
+
+def _cargar_pesos():
+    global _pesos
+    try:
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE, "r") as f:
+                data = json.load(f)
+                if all(k in data for k in ("ml", "patrones", "stats")):
+                    _pesos = data
+    except Exception as e:
+        logging.warning(f"[Pesos] No se pudieron cargar pesos: {e}")
+
+def _guardar_pesos():
+    try:
+        with open(STATE_FILE, "w") as f:
+            json.dump(_pesos, f)
+    except Exception as e:
+        logging.error(f"[Pesos] No se pudieron guardar pesos: {e}")
+
+def actualizar_pesos(resultados: dict):
+    """
+    resultados = {"ml": True/False, "patrones": True/False, "stats": True/False}
+    Ajusta los pesos en función del desempeño.
+    """
+    global _pesos, _last_update
+    for clave, exito in resultados.items():
+        if clave not in _pesos:
+            continue
+        if exito:
+            _pesos[clave] = min(0.8, _pesos[clave] + 0.02)  # recompensa
+        else:
+            _pesos[clave] = max(0.05, _pesos[clave] - 0.02)  # castigo
+
+    # normalizar a 1.0
+    total = sum(_pesos.values())
+    for k in _pesos:
+        _pesos[k] /= total
+
+    _last_update = time.time()
+    _guardar_pesos()
+
+def obtener_pesos():
+    _cargar_pesos()
+    return _pesos
+
+
+def combinar_probabilidades(prob_ml: float, prob_patrones: float, prob_stats: float) -> float:
+    """
+    Combina probabilidades de múltiples fuentes usando una media ponderada 
+    en el espacio log-odds (logit) para mayor precisión estadística.
+    """
+    _cargar_pesos()
+    pesos = obtener_pesos()
+    epsilon = 1e-9  # Previene errores matemáticos con 0 o 1
+
+    def _logit(p):
+        p = max(epsilon, min(1 - epsilon, p))
+        return math.log(p / (1 - p))
+
+    def _sigmoid(x):
+        if x >= 0:
+            z = math.exp(-x)
+            return 1 / (1 + z)
+        else:
+            z = math.exp(x)
+            return z / (1 + z)
+
+    try:
+        # Convertir cada probabilidad a log-odds
+        logit_ml = _logit(prob_ml)
+        logit_patrones = _logit(prob_patrones)
+        logit_stats = _logit(prob_stats)
+
+        # Calcular el promedio ponderado de los log-odds
+        logit_combinado = (
+            logit_ml * pesos["ml"] +
+            logit_patrones * pesos["patrones"] +
+            logit_stats * pesos["stats"]
+        )
+
+        # Convertir de vuelta a probabilidad
+        prob_final = _sigmoid(logit_combinado)
+        return round(max(0.0, min(1.0, prob_final)), 4)
+
+    except (ValueError, OverflowError) as e:
+        logging.error(f"Error en combinar_probabilidades: {e}. Usando promedio simple como fallback.")
+        # Fallback al método original si algo sale mal
+        prob_fallback = (
+            prob_ml * pesos["ml"] +
+            prob_patrones * pesos["patrones"] +
+            prob_stats * pesos["stats"]
+        )
+        return round(max(0.0, min(1.0, prob_fallback)), 4)
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+REGISTRO_ENTRENAMIENTO.PY
+
+import os
+import csv
+
+def registrar_contexto_para_entrenamiento(features: dict, resultado: bool):
+    ruta = "data/historial_entrenamiento.csv"
+    os.makedirs("data", exist_ok=True)
+    encabezados = list(features.keys()) + ["target"]
+
+    escribir_encabezado = not os.path.exists(ruta)
+    with open(ruta, mode="a", newline="") as archivo:
+        writer = csv.DictWriter(archivo, fieldnames=encabezados)
+        if escribir_encabezado:
+            writer.writeheader()
+        fila = {**features, "target": int(resultado)}
+        writer.writerow(fila)
+
+
+
+---------------------------------------------------------------------------------------------------------------------------
+
+
+
+TELEGRAM_BRIDGE/USUARIOS.INI
+
+[cliente1]
+correo = liryckblacksystem@gmail.com
+contrasena = $upr3me13
+chat_id = 6286426875
+activo = yes
+
+[cliente2]
+correo = otrousuario@gmail.com
+contrasena = CONTRA_SEGURA
+chat_id = 6286426875
+activo = no
+
+[cliente_extra]
+correo = micliente@correo.com
+contrasena = Mipass123
+chat_id = 6286426875
+activo = yes
+
+
+

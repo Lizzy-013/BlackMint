@@ -1,0 +1,269 @@
+# Análisis Completo del Bot de Trading Quotex
+
+## 1. MAIN.PY
+**Archivo principal del bot**
+
+### Funciones principales:
+- `esperar_nivel_y_operar(bot, operacion)` - Espera a que el precio alcance un nivel objetivo antes de ejecutar la operación
+- `modo_normal(modo_operacion)` - Modo de funcionamiento estándar del bot con análisis automático
+- `main()` - Función principal que maneja la selección de modo de ejecución
+
+### Modos de operación:
+1. Normal (local)
+2. Manual Observador
+3. Remoto
+
+## 2. CONFIG.INI
+**Archivo de configuración**
+
+### Contiene:
+- Credenciales de cuenta (email, password)
+- Parámetros de trading (probabilidad_minima, duracion_maxima)
+
+## 3. UTILS/SENTIMENT.PY
+**Módulo de análisis de sentimiento**
+
+### Función:
+- `obtener_sentimiento(client, asset)` - Obtiene datos de sentimiento del mercado para un activo específico
+
+## 4. UTILS/PATTERNS.PY
+**Detector de patrones de velas**
+
+### Función:
+- `detectar_patrones_vela(client, asset, periodo)` - Detecta patrones técnicos como 'engulfing' y 'doji' en las velas
+
+## 5. UTILS/INDICATORS.PY
+**Calculadora de indicadores técnicos**
+
+### Funciones:
+- `obtener_indicadores_tecnicos(client, asset)` - Calcula múltiples indicadores:
+  - RSI (Relative Strength Index)
+  - MACD (Moving Average Convergence Divergence)
+  - Bollinger Bands
+  - Estocástico
+  - SMA (Simple Moving Average)
+  - EMA (Exponential Moving Average)
+- `detectar_pivotes(data, ventana)` - Identifica niveles de soporte y resistencia
+
+## 6. UTILS/FIBONACCI.PY
+**Calculadora de retrocesos de Fibonacci**
+
+### Función:
+- `calcular_fibonacci(client, asset, periodo, num_velas)` - Calcula niveles de Fibonacci (0%, 38.2%, 61.8%, 100%)
+
+## 7. ASSET_CHECKER.PY
+**Verificador de activos**
+
+### Funciones:
+- `verificar_activo_abierto(client, asset_name)` - Verifica si un activo está disponible para trading
+- `obtener_payout(client, asset_name)` - Obtiene el porcentaje de ganancia del activo
+
+## 8. SETTINGS/LOGGER.PY
+**Configurador del sistema de logging**
+
+### Función:
+- `init_logger(nombre)` - Inicializa el sistema de logs con formato específico
+
+## 9. SETTINGS/CONFIG.PY
+**Cargador de configuración**
+
+### Función:
+- `obtener_configuracion()` - Lee y carga la configuración desde config.ini
+
+## 10. MODELS/TRAIN_MODELS.PY
+**Validador de modelos de machine learning**
+
+### Función:
+- `valida_modelo()` - Valida el rendimiento del modelo XGBoost entrenado y muestra métricas
+
+## 11. MODELS/TRAIN_FROM_MARKET.PY
+**Procesador de datos históricos**
+
+### Funciones:
+- `cargar_y_limpiar_historial(path)` - Carga y limpia datos históricos
+- `guardar_estadisticas(df, path)` - Genera estadísticas descriptivas
+- `selecciona_features_correlacion(df, umbral)` - Selecciona características por correlación
+- `balance_wins_losses(df)` - Analiza distribución de ganancias/pérdidas
+- `guardar_historial_limpio(df, path)` - Guarda datos procesados
+
+## 12. MODELS/STATS_MODEL.PY
+**Modelo estadístico**
+
+### Funciones:
+- `cargar_historial()` - Carga historial de operaciones
+- `calcular_probabilidad_estadistica(features_actuales)` - Calcula probabilidad basada en patrones históricos
+
+## 13. MODELS/MODEL_MANAGER.PY
+**Gestor de modelos de machine learning**
+
+### Funciones:
+- `cargar_historial_limpio()` - Carga y limpia datos para entrenamiento
+- `entrenar_y_validar_modelo(df)` - Entrena modelo XGBoost con validación cruzada
+- `entrenar_si_es_necesario(client, asset, min_historial, n_casos, periodo)` - Entrena modelo si es necesario
+- `predecir_machine_learning(features, client, asset)` - Realiza predicciones usando ML
+
+## 14. ML_WRAPPER.PY
+**Wrapper unificado de machine learning**
+
+### Funciones:
+- `_combinar_probabilidades(p_clasico, p_refuerzo, w_ref)` - Combina probabilidades usando log-odds
+- `predecir_ml_unificado(features, client, asset)` - Predicción unificada que combina modelos
+- `registrar_operacion(features, resultado)` - Registra operaciones para entrenamiento
+- `_maybe_train_refuerzo()` - Entrena modelo de refuerzo automáticamente
+
+## 15. CORE/TRADE_EXECUTOR.PY
+**Ejecutor de operaciones**
+
+### Funciones:
+- `esperar_nuevo_resultado_csv(nombre_archivo, timeout)` - Espera resultados remotos
+- `obtener_duracion_si_tiempo_suficiente(duracion_objetivo)` - Valida timing de operaciones
+- `get_expiration_time_quotex(timestamp, duration)` - Calcula tiempo de expiración
+- `ejecutar_con_autoaprendizaje(bot, decision, modo_operacion)` - Ejecuta operaciones con aprendizaje automático
+- `guardar_dato_entrenamiento(features, resultado)` - Guarda datos para entrenamiento futuro
+
+## 16. CORE/STRATEGY.PY
+**Estrategia de trading principal**
+
+### Funciones:
+- `forzar_duracion_valida(valor)` - Ajusta duración a valores válidos (30, 60, 90, 120)
+- `analizar_mercado_y_decidir(client, asset, duracion_maxima)` - Función principal de análisis y decisión
+- `calcular_probabilidad_patrones(patrones, sentimiento, indicadores)` - Calcula probabilidad basada en patrones
+- `decidir_direccion(sentimiento, patrones, indicadores, tipo_mercado)` - Determina dirección de la operación
+- `evaluar_confluencia_1_a_5_min(client, asset)` - Evalúa confluencia en múltiples timeframes
+- `detectar_regimen_mercado(df, umbral_tendencia)` - Detecta si el mercado está en tendencia o rango
+- `detectar_fluctuacion_extrema_y_reversion(df)` - Detecta reversiones tras movimientos extremos
+
+## 17. CORE/INPUT_FLOW.PY
+**Manejo de entrada de datos del usuario**
+
+### Función:
+- `solicitar_parametros_usuario(client)` - Solicita parámetros de configuración al usuario
+
+## 18. CORE/BOT.PY
+**Clase principal del bot**
+
+### Clase QuotexAIBot:
+- `__init__(modo)` - Inicializa configuración del bot
+- `_calcular_monto_dinamico(probabilidad)` - Calcula monto basado en probabilidad y rachas
+- `start(modo_operacion, parametros_externos)` - Inicia el bot y maneja el ciclo principal
+
+### Atributos principales:
+- Gestión de capital dinámico
+- Control de rachas ganadoras/perdedoras
+- Stop loss y stop win automático
+
+## 19. CORE/ADAPTIVE_MEMORY.PY
+**Sistema de memoria adaptativa**
+
+### Funciones:
+- `cargar_memoria()` - Carga memoria de señales pasadas
+- `guardar_memoria(memoria)` - Guarda estado de memoria
+- `actualizar_memoria(señal, resultado)` - Actualiza memoria con nuevos resultados
+- `score_señal(señal)` - Calcula score basado en historial
+- `señales_similares(señal)` - Encuentra señales similares en memoria
+
+## 20. CORE/ACCOUNT_MANAGER.PY
+**Gestor de cuentas**
+
+### Funciones:
+- `seleccionar_cuenta(client, modo)` - Cambia entre cuenta REAL y DEMO
+- `mostrar_perfil(client)` - Muestra información del perfil del usuario
+
+## 21. TELEGRAM_BRIDGE/ADMIN_SENDER_GUI.PY
+**Panel de administración con interfaz gráfica**
+
+### Clase AdminPanel:
+- Gestión de usuarios autorizados
+- Interfaz gráfica para administrar permisos
+- Integración con Telegram para autorización
+
+### Funciones principales:
+- `agregar_usuario()` - Añade nuevos usuarios
+- `editar_usuario()` - Modifica datos de usuarios
+- `borrar_usuario()` - Elimina usuarios
+- `pegar_chat_id()` - Asigna chat_id de Telegram
+
+## 22. TELEGRAM_BRIDGE/BRIDGE_CONFIG.INI
+**Configuración del puente de Telegram**
+
+### Contiene:
+- Tokens de bots de Telegram
+- IDs de administradores
+- Configuración de canales
+
+## 23. TELEGRAM_BRIDGE/ENVIAR_SEÑAL.PY
+**Enviador de señales por Telegram**
+
+### Función:
+- `enviar_senal_todos(asset, direction, monto, duracion)` - Envía señales a todos los usuarios autorizados
+
+## 24. TELEGRAM_BRIDGE/RECEIVER_GUI.PY
+**Receptor de señales con interfaz gráfica**
+
+### Clase QuotexReceiverGUI:
+- Interfaz para recibir y ejecutar señales remotas
+- Integración con Quotex API
+- Manejo de autorización automática
+
+### Funciones principales:
+- `autorizar()` - Proceso de autorización con admin
+- `operar_quotex(asset, direction, monto, duracion)` - Ejecuta operaciones recibidas
+- `obtener_chatid()` - Obtiene ID de chat de Telegram
+
+## 25. NN_REFUERZO.PY
+**Modelo de refuerzo con redes neuronales**
+
+### Funciones:
+- `cargar_modelo()` - Carga modelo MLP guardado
+- `entrenar_modelo(features_list, resultados)` - Entrena modelo MLP
+- `predecir(features)` - Realiza predicciones con red neuronal
+- `guardar_modelo(model, features)` - Guarda modelo entrenado
+
+## 26. PESOS_DINAMICOS.PY
+**Sistema de pesos adaptativos**
+
+### Funciones:
+- `actualizar_pesos(resultados)` - Ajusta pesos según rendimiento
+- `obtener_pesos()` - Obtiene pesos actuales
+- `combinar_probabilidades(prob_ml, prob_patrones, prob_stats)` - Combina probabilidades con pesos dinámicos
+
+## 27. REGISTRO_ENTRENAMIENTO.PY
+**Registro de datos para entrenamiento**
+
+### Función:
+- `registrar_contexto_para_entrenamiento(features, resultado)` - Guarda contexto de operaciones para entrenamiento futuro
+
+## 28. TELEGRAM_BRIDGE/USUARIOS.INI
+**Base de datos de usuarios autorizados**
+
+### Contiene:
+- Lista de usuarios con credenciales
+- Chat IDs de Telegram
+- Estado de activación de cada usuario
+
+---
+
+## Resumen del Sistema
+
+Este es un bot complejo de trading automatizado para Quotex que integra:
+
+### Componentes de análisis:
+- Indicadores técnicos múltiples
+- Análisis de patrones de velas
+- Sentimiento de mercado
+- Niveles de Fibonacci
+- Machine Learning (XGBoost + MLP)
+
+### Funcionalidades principales:
+- Trading automatizado con gestión de capital dinámica
+- Sistema de memoria adaptativa que aprende de operaciones pasadas
+- Integración con Telegram para señales remotas
+- Panel de administración para gestión de usuarios
+- Múltiples modelos de predicción con pesos adaptativos
+
+### Modos de operación:
+- Local: Ejecuta operaciones directamente
+- Remoto: Envía señales por Telegram
+- Observador: Solo genera señales sin operar
+
+El sistema está diseñado para ser robusto, adaptativo y escalable, con capacidades de aprendizaje automático y gestión de riesgo avanzada.
